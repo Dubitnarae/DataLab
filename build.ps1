@@ -33,6 +33,7 @@ Copy-Item CHANGELOG.md dist\DataLab\CHANGELOG.md -Force
 $zip = "dist\DataLab_v$version.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path dist\DataLab -DestinationPath $zip
+& .\verify_release.ps1 -Zip $zip -Base dist   # 깨지면 여기서 멈춤
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 "$hash  DataLab_v$version.zip" | Out-File "$zip.sha256" -Encoding ascii
 Write-Host "완료: $zip"
