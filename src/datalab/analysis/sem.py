@@ -29,7 +29,22 @@ DEFAULTS = {
 STRIP_FRAC = 0.90               # 정보 띠: 사진 아래 10 %
 MIN_SAT_PX = 5                  # 찾을 수 있는 가장 작은 위성 지름(픽셀)
 
+# 사진 종류(SEM_SPEC 1절). 겉모습·분말 단면만 입자를 잰다(벌크 기공률은 3단계).
+KINDS = ("분말 겉모습", "분말 단면", "벌크 단면", "기타")
+MEASURED_KINDS = KINDS[:2]
+
 _ocr = None
+
+
+def guess_kind(path: str | Path) -> str:
+    """파일 이름과 위 두 폴더 이름으로 종류를 추정(화면에서 바꿀 수 있음)."""
+    p = Path(path)
+    text = " ".join((p.stem, *p.parts[-3:-1])).lower()
+    if re.search(r"(?<![a-z])(eds|edx|map|mapping)(?![a-z])", text):
+        return "기타"
+    if re.search(r"단면|cross|polish|section", text):
+        return "벌크 단면" if re.search(r"벌크|bulk|소결|sinter|적층", text) else "분말 단면"
+    return "분말 겉모습"
 
 
 def load_gray(path: str | Path) -> np.ndarray:
@@ -204,7 +219,8 @@ def find_particles(gray: np.ndarray, y0: int | None = None, min_r: int = 3,
     """입자 목록(픽셀 단위)과 라벨 지도(0=배경, i+1=입자 i). 가장자리·띠에 걸린 입자는 뺀다.
 
     입자 dict: id, cx, cy, area, perimeter, ecd, a, b, angle, weight(가장자리 제외 보정),
-    satellite_of(위성이면 붙은 큰 입자 id), satellites(붙은 위성 수), overlap(겹침), contact(맞닿은 테두리 비율).
+    satellite_of(위성이면 붙은 큰 입자 id), satellites(붙은 위성 수), overlap(겹침), contact(맞닿은 테두리 비율),
+    contour(윤곽 점 (n,2) 픽셀 x,y — 화면 표시용).
     """
     g = gray[:y0] if y0 else gray
     H, W = g.shape
@@ -252,12 +268,13 @@ def find_particles(gray: np.ndarray, y0: int | None = None, min_r: int = 3,
         edge = xs.min() <= 1 or ys.min() <= 1 or xs.max() >= W - 2 or ys.max() >= H - 2
         cnt, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         c = max(cnt, key=cv2.contourArea)
-        a, b, ang = feret(c.reshape(-1, 2) + [sl[1].start, sl[0].start])
+        contour = c.reshape(-1, 2) + [sl[1].start, sl[0].start]
+        a, b, ang = feret(contour)
         ecd = 2 * np.sqrt(area / np.pi)
         parts.append({
             "label": k + 1, "edge": edge, "cx": float(xs.mean()), "cy": float(ys.mean()),
             "area": area, "perimeter": float(cv2.arcLength(c, True)), "ecd": float(ecd),
-            "a": a, "b": b, "angle": ang,
+            "a": a, "b": b, "angle": ang, "contour": contour,
             "weight": float(W * H / max((W - ecd) * (H - ecd), 1.0)),
         })
     by_label = {p["label"]: p for p in parts}

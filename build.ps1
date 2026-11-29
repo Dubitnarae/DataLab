@@ -21,7 +21,7 @@ if ($LASTEXITCODE -ne 0) { throw "버전 정보 만들기 실패" }
     --version-file build\version_info.txt `
     --name DataLab `
     --icon src\datalab\data\icon.ico `
-    --collect-data datalab --collect-data xrdcheck `
+    --collect-data datalab --collect-data xrdcheck --collect-all rapidocr_onnxruntime `
     --exclude-module tkinter --exclude-module pytest --exclude-module pytestqt `
     --distpath dist --workpath build `
     packaging\datalab_gui.py

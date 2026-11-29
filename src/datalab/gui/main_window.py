@@ -25,7 +25,9 @@ from datalab.gui.update_worker import UpdateCheckWorker, UpdateDownloadWorker
 from datalab.plot import figures
 
 APP_TITLE = "DataLab"
-OPEN_FILTER = "데이터 (*.csv *.txt *.dat *.xy *.xrdml *.rasx);;모든 파일 (*)"
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}  # SEM 탭에서 엶
+OPEN_FILTER = ("데이터·SEM 사진 (*.csv *.txt *.dat *.xy *.xrdml *.rasx *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
+               ";;모든 파일 (*)")
 TEMPLATE_DIR = Path.home() / "Documents" / "DataLab_Data" / "templates"  # CLAUDE.md: 사용자 데이터는 문서\DataLab_Data
 SAVE_FILTER = "PNG 600 dpi (*.png);;SVG 벡터 (*.svg);;PDF 벡터 (*.pdf);;EPS 벡터 (*.eps);;TIFF 600 dpi (*.tif)"
 BATCH_EXT = {"PNG 600 dpi": ".png", "SVG 벡터": ".svg", "PDF 벡터": ".pdf", "EPS 벡터": ".eps", "TIFF 600 dpi": ".tif"}
@@ -181,14 +183,16 @@ class MainWindow(QMainWindow):
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
         # 맨 위 탭(LCR Logger 와 같은 구성): 그래프 | Origin 해석 메뉴에 해당하는 탭들
+        from datalab.gui.sem_tab import SemTab
         from datalab.gui.tabs import PeakFitTab, ProcessTab, SatFitTab, SheetTab
 
         self.main_tabs = QTabWidget()
         self.main_tabs.setObjectName("mainTabs")
         self.process_tab, self.peak_tab = ProcessTab(self), PeakFitTab(self)
         self.sat_tab, self.sheet_tab = SatFitTab(self), SheetTab(self)
+        self.sem_tab = SemTab(self)
         split.setContentsMargins(16, 12, 16, 8)  # 카드가 창 끝에 붙지 않게(다른 탭은 tabs._layout 에서 같은 여백)
-        for tab, title in ((split, "그래프"), (self.process_tab, "데이터 처리"), (self.peak_tab, "피크 피팅"),
+        for tab, title in ((split, "그래프"), (self.sem_tab, "SEM"), (self.process_tab, "데이터 처리"), (self.peak_tab, "피크 피팅"),
                            (self.sat_tab, "자기 포화 피팅"), (self.sheet_tab, "워크시트")):
             self.main_tabs.addTab(tab, title)
         self.main_tabs.currentChanged.connect(lambda i: getattr(self.main_tabs.widget(i), "refresh", lambda: None)())
@@ -588,6 +592,13 @@ class MainWindow(QMainWindow):
         files = []
         for p in map(Path, paths):
             files += sorted(f for f in p.iterdir() if f.is_file()) if p.is_dir() else [p]
+        images = [f for f in files if f.suffix.lower() in IMAGE_EXT]
+        files = [f for f in files if f not in images]
+        if images:
+            self.sem_tab.add_paths(images)
+            if not files:
+                self.main_tabs.setCurrentWidget(self.sem_tab)
+                return
         errors, kind = [], None
         for f in files:
             try:
@@ -658,7 +669,14 @@ class MainWindow(QMainWindow):
         self._db_dlg = DbDialog(self, getattr(self, "db_root", db.DATA_DIR))
         self._db_dlg.show()
 
+    def closeEvent(self, e):
+        self.sem_tab.stop()  # 재는 중인 스레드가 끝난 뒤 닫기
+        super().closeEvent(e)
+
     def remove_selected(self):
+        if self.main_tabs.currentWidget() is self.sem_tab:  # Delete 키는 창 전체에 걸려 있음
+            self.sem_tab.remove_selected()
+            return
         gone = {i.data(Qt.ItemDataRole.UserRole) for i in self.list.selectedItems()}
         self.items = [it for n, it in enumerate(self.items) if n not in gone]
         self._fill_list()
@@ -873,7 +891,7 @@ class MainWindow(QMainWindow):
     def show_about(self):
         cfg = updater.load_config(updater.config_dir())
         QMessageBox.about(self, "정보", f"<b>{APP_TITLE}</b> v{__version__}<br>개발자: {__author__}<br><br>"
-                          "VSM·XRD 해석과 논문·PPT용 그래프, 측정 이력 DB"
+                          "VSM·XRD 해석과 논문·PPT용 그래프, SEM 입자 측정, 측정 이력 DB"
                           f"<br><br>업데이트 출처: {updater.source_label(cfg)}")
 
     def check_updates(self, silent: bool = False):

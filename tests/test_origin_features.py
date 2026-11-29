@@ -121,7 +121,7 @@ def test_tabs_exist_and_panel_axes_order_template(qtbot, tmp_path):
     w = MainWindow()
     qtbot.addWidget(w)
     assert [w.main_tabs.tabText(i) for i in range(w.main_tabs.count())] == \
-        ["그래프", "데이터 처리", "피크 피팅", "자기 포화 피팅", "워크시트"]
+        ["그래프", "SEM", "데이터 처리", "피크 피팅", "자기 포화 피팅", "워크시트"]
     _open3(w, tmp_path)
     w.layout_box.setCurrentText("세로 2패널")
     w.ax_w["x"]["min"].setText("-40")

@@ -21,7 +21,7 @@ def test_theme_applies(qtbot):
         w = MainWindow()
         qtbot.addWidget(w)
         assert w.main_tabs.objectName() == "mainTabs"
-        assert len(w.findChildren(type(w.main_tabs), "segTabs")) == 1
+        assert len(w.findChildren(type(w.main_tabs), "segTabs")) == 2  # 그래프 옵션, SEM 표
         tb = NavigationToolbar2QT(FigureCanvasQTAgg(Figure()), None)
         qtbot.addWidget(tb)
         assert tb.palette().color(tb.backgroundRole()).value() >= 128  # 어두우면 matplotlib 가 아이콘 색을 바꿔 안 보임
