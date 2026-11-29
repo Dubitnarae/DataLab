@@ -14,6 +14,9 @@ dependencies = [
     "matplotlib>=3.8",
     "openpyxl>=3.1",
     "PySide6>=6.6",
+    # SEM 사진 해석(analysis/sem.py): 입자 원 검출·윤곽, 눈금 숫자 OCR
+    "opencv-python-headless>=4.10",
+    "rapidocr-onnxruntime>=1.2",
     # XRD 판정·피크·Scherrer는 xrdcheck가 맡는다(CLAUDE.md: 복사·재구현 금지). 태그 고정.
     "xrdcheck @ git+https://github.com/Dubitnarae/xrd-amorph-checker@v0.8.0",
 ]

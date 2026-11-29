@@ -1,0 +1,361 @@
+"""SEM 분말 사진 해석: 눈금 읽기 + 입자 하나하나의 윤곽 크기·형상·위성·겹침. GUI와 분리된 순수 함수.
+
+항목 정의는 docs/SEM_SPEC.md(2026-11-29 확정 D1~D8).
+- 입자 위치는 Hough 원(구형 분말)으로 씨앗을 잡고, 원이 안 잡힌 덩어리는 거리 지도 최대점을 씨앗으로 더한다.
+- 붙은 입자는 픽셀마다 (씨앗 중심 거리 − 씨앗 반지름)이 가장 작은 쪽으로 나눈다 → 형상은 원이 아니라 윤곽으로 잰다.
+- 입자마다 면적·둘레·원 등가 지름·최대 Feret a·최소 Feret b(ISO 9276-6)를 픽셀로 저장하고,
+  기준 크기(D1)·구형도 정의(D3)·찌그러짐 기준(D4)은 요약할 때 고른다(다시 잴 필요 없음).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import cv2
+import numpy as np
+from scipy import ndimage as ndi
+
+ANALYSIS_VERSION = "sem-1"
+
+DEFAULTS = {
+    "size_basis": "ecd",        # D1: ecd(원 등가 지름) | mean_ab((a+b)/2) | a | b
+    "sphericity": "a/b",        # D3: a/b(1 이상) | b/a(0~1)
+    "distorted_ab": 1.2,        # D4: a/b 가 이 값 이상이면 찌그러진 입자
+    "satellite_ratio": 0.25,    # D5: 붙은 입자 지름이 큰 입자의 이 비율 이하면 위성
+    "overlap_frac": 0.2,        # 테두리의 이 비율 이상이 다른 입자와 맞닿으면 겹침
+    "min_particles": 5,         # 형상 통계에 넣을 최소 입자 수(고배율 사진 제외)
+}
+STRIP_FRAC = 0.90               # 정보 띠: 사진 아래 10 %
+MIN_SAT_PX = 5                  # 찾을 수 있는 가장 작은 위성 지름(픽셀)
+
+_ocr = None
+
+
+def load_gray(path: str | Path) -> np.ndarray:
+    """한글 경로도 읽히게 np.fromfile 로 읽는다."""
+    img = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_GRAYSCALE)
+    if img is None:
+        raise ValueError(f"사진을 읽지 못함: {path}")
+    return img
+
+
+def _read_text(crop: np.ndarray) -> str:
+    global _ocr
+    if _ocr is None:
+        from rapidocr_onnxruntime import RapidOCR  # 무거워서 처음 쓸 때만 불러온다
+        _ocr = RapidOCR()
+    big = cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    res, _ = _ocr(cv2.cvtColor(big, cv2.COLOR_GRAY2BGR))
+    return " ".join(r[1] for r in (res or []))
+
+
+def read_scale(gray: np.ndarray) -> dict:
+    """아래 띠의 눈금 막대(가장 긴 흰 가로줄) 픽셀 길이와 막대 왼쪽 숫자(µm)·배율(x500)로 µm/픽셀.
+
+    띠 전체를 OCR 하면 글자가 붙어 실패하므로 막대 왼쪽만 잘라 읽는다(시험 59/60).
+    shortcut: JEOL 정보 띠 형식 하나만 시험함, 다른 장비는 일괄 처리 때 형식별로 추가.
+    """
+    h = gray.shape[0]
+    y0 = int(h * STRIP_FRAC)
+    strip = gray[y0:]
+    best, bx, by = 0, 0, 0
+    for yy, row in enumerate(strip > 200):
+        d = np.diff(np.concatenate([[0], row.astype(np.int8), [0]]))
+        s, e = np.where(d == 1)[0], np.where(d == -1)[0]
+        if len(s):
+            i = int((e - s).argmax())
+            if e[i] - s[i] > best:
+                best, bx, by = int(e[i] - s[i]), int(s[i]), yy
+    out = {"y0": y0, "bar_px": best, "bar_um": None, "mag": None, "um_per_px": None, "text": ""}
+    if best <= 20:
+        return out
+
+    def crop(x1, x2):
+        return strip[max(0, by - 30):by + 30, max(0, x1):max(0, x2)]
+    t1, t2 = _read_text(crop(bx - 170, bx - 5)), _read_text(crop(bx - 330, bx - 150))
+    out["text"] = f"{t1} / {t2}"
+    um = re.search(r"(\d+(?:\.\d+)?)\s*([μµuU]?m)", t1)
+    mag = re.search(r"[xX×]\s*([\d,]+)", t2)
+    if um:
+        out["bar_um"] = float(um.group(1)) * (1000 if um.group(2) in ("mm",) else 1)
+        out["um_per_px"] = out["bar_um"] / best
+    if mag:
+        out["mag"] = int(mag.group(1).replace(",", ""))
+    return out
+
+
+def foreground(gray: np.ndarray) -> np.ndarray:
+    """밝은 입자 / 어두운 배경 → Otsu, 입자 안 어두운 무늬는 구멍 메우기."""
+    _, fg = cv2.threshold(cv2.GaussianBlur(gray, (5, 5), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    return ndi.binary_fill_holes(fg > 0)
+
+
+def has_background(gray: np.ndarray, fg: np.ndarray) -> bool:
+    """어두운 배경 위 입자 사진인가. 입자 표면만 찍은 고배율 사진은 Otsu 가 무늬를 둘로 갈라
+    '배경'도 밝다(시험: 배경/입자 밝기 0.19~0.35 ↔ 표면 사진 0.64~0.72)."""
+    if fg.all() or not fg.any():
+        return False
+    return float(gray[~fg].mean()) < 0.5 * float(gray[fg].mean())
+
+
+def _seeds(gray: np.ndarray, fg: np.ndarray, dist: np.ndarray, min_r: int) -> list[tuple[float, float, float]]:
+    """Hough 원 씨앗(x, y, r). 시험 코드(hough.py)의 거르기를 그대로: 원 안 90 % 이상 입자,
+    바깥 1.1~1.3r 의 25 % 이상 배경(표면 무늬 가짜 원 제거), 큰 원 안에 중심이 든 원은 버림."""
+    H, W = gray.shape
+    cs = cv2.HoughCircles(cv2.medianBlur(gray, 5), cv2.HOUGH_GRADIENT_ALT, dp=1.5, minDist=min_r * 2,
+                          param1=150, param2=0.75, minRadius=min_r, maxRadius=int(min(H, W) / 2))
+    if cs is None:
+        return []
+    ref = []
+    for x, y, r in cs[0]:
+        # Hough 반지름은 테두리 밝은 띠 때문에 약 30 % 큼 → 중심 근처 거리 지도 최대값으로 다듬음
+        k = max(2, int(0.8 * r))
+        X0, Y0 = int(max(0, x - k)), int(max(0, y - k))
+        win = dist[Y0:int(min(H, y + k + 1)), X0:int(min(W, x + k + 1))]
+        if win.size and win.max() >= 2:
+            iy, ix = np.unravel_index(win.argmax(), win.shape)
+            ref.append((float(X0 + ix), float(Y0 + iy), float(min(win.max(), 1.2 * r))))
+    keep = []
+    for x, y, r in sorted(ref, key=lambda c: -c[2]):
+        R = 1.3 * r
+        X0, X1, Y0, Y1 = int(max(0, x - R)), int(min(W, x + R + 1)), int(max(0, y - R)), int(min(H, y + R + 1))
+        yy, xx = np.mgrid[Y0:Y1, X0:X1]
+        dd = (xx - x) ** 2 + (yy - y) ** 2
+        inner, ring = dd <= (0.9 * r) ** 2, (dd >= (1.1 * r) ** 2) & (dd <= R ** 2)
+        f = fg[Y0:Y1, X0:X1]
+        if not inner.any() or f[inner].mean() < 0.9:
+            continue
+        if ring.any() and (~f[ring]).mean() < 0.25:
+            continue
+        if any(np.hypot(x - a, y - c) < 0.8 * (r + d) for a, c, d in keep):
+            continue
+        keep.append((x, y, r))
+    return keep
+
+
+def feret(points: np.ndarray) -> tuple[float, float, float]:
+    """볼록 껍질 점들로 최대 Feret a, 최소 Feret b(가장 좁은 캘리퍼 폭 — 껍질 변 방향 중 하나), a 방향(도)."""
+    hull = cv2.convexHull(points.reshape(-1, 1, 2).astype(np.float32)).reshape(-1, 2).astype(float)
+    if len(hull) < 3:
+        span = float(np.ptp(points, axis=0).max()) + 1
+        return span, 1.0, 0.0
+    d = np.linalg.norm(hull[:, None] - hull[None], axis=2)
+    i, j = np.unravel_index(d.argmax(), d.shape)
+    a = float(d[i, j])
+    ang = float(np.degrees(np.arctan2(hull[j, 1] - hull[i, 1], hull[j, 0] - hull[i, 0]))) % 180
+    e = np.roll(hull, -1, axis=0) - hull
+    n = np.stack([-e[:, 1], e[:, 0]], 1) / np.maximum(np.linalg.norm(e, axis=1), 1e-9)[:, None]
+    b = float(np.ptp(hull @ n.T, axis=0).min())
+    # 픽셀 중심 사이 거리라 한 픽셀 모자람 → +1
+    return a + 1, b + 1, ang
+
+
+def _split_protrusions(lab: np.ndarray, satellite_ratio: float) -> dict[int, int]:
+    """원 검출에 안 잡혀 큰 입자 윤곽에 붙어 버린 위성을 떼어 새 라벨로 바꾼다(lab 을 고침).
+
+    입자마다 지름 × satellite_ratio 보다 가는 돌기를 열림 연산으로 깎고, 깎인 조각 중
+    둥글고(내접원 반지름 ≥ 원 등가 반지름의 0.55, Feret a/b ≤ 2 — 테두리 거칠기·초승달 제외),
+    테두리의 30 % 이상이 배경에 닿고(맞닿은 입자 사이 경계선 조각 제외), MIN_SAT_PX 이상이면 위성.
+    반환: {위성 라벨: 붙은 큰 입자 라벨}.
+    """
+    H, W = lab.shape
+    P = int(satellite_ratio * np.sqrt(H * W / np.pi)) + 2
+    lp = np.pad(lab, P)  # 바깥은 배경(0)
+    nxt = int(lab.max()) + 1
+    out = {}
+    for k, sl in enumerate(ndi.find_objects(lab)):
+        if sl is None:
+            continue
+        rho = int(round(satellite_ratio * np.sqrt((lab[sl] == k + 1).sum() / np.pi)))  # 위성 최대 지름의 절반
+        if rho < 2:
+            continue
+        y1, y2, x1, x2 = sl[0].start + P - rho - 1, sl[0].stop + P + rho + 1, sl[1].start + P - rho - 1, sl[1].stop + P + rho + 1
+        L = lp[y1:y2, x1:x2]
+        m = L == k + 1
+        # scipy binary_opening 은 큰 원판에서 수십 초 걸림 → OpenCV
+        body = cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_OPEN,
+                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rho + 1,) * 2)) > 0
+        bits, n = ndi.label(m & ~body)
+        if not n:
+            continue
+        dist = ndi.distance_transform_edt(bits > 0)
+        bg = L == 0
+        for j in range(1, n + 1):
+            piece = bits == j
+            r_eq = np.sqrt(piece.sum() / np.pi)
+            if 2 * r_eq < MIN_SAT_PX or dist[piece].max() < 0.55 * r_eq:
+                continue
+            ys, xs = np.nonzero(piece)
+            fa, fb, _ = feret(np.stack([xs, ys], 1))
+            ring = ndi.binary_dilation(piece) & ~piece & ~body
+            if fa / fb > 2 or bg[ring].sum() < 0.3 * max(ring.sum(), 1):
+                continue
+            lab[ys + y1 - P, xs + x1 - P] = nxt
+            out[nxt] = k + 1
+            nxt += 1
+    return out
+
+
+def find_particles(gray: np.ndarray, y0: int | None = None, min_r: int = 3,
+                   satellite_ratio: float = DEFAULTS["satellite_ratio"],
+                   overlap_frac: float = DEFAULTS["overlap_frac"]) -> tuple[list[dict], np.ndarray]:
+    """입자 목록(픽셀 단위)과 라벨 지도(0=배경, i+1=입자 i). 가장자리·띠에 걸린 입자는 뺀다.
+
+    입자 dict: id, cx, cy, area, perimeter, ecd, a, b, angle, weight(가장자리 제외 보정),
+    satellite_of(위성이면 붙은 큰 입자 id), satellites(붙은 위성 수), overlap(겹침), contact(맞닿은 테두리 비율).
+    """
+    g = gray[:y0] if y0 else gray
+    H, W = g.shape
+    fg = foreground(g)
+    if not has_background(g, fg):
+        return [], np.zeros((H, W), np.int32)
+    dist = cv2.distanceTransform(fg.astype(np.uint8), cv2.DIST_L2, 5)
+    seeds = _seeds(g, fg, dist, min_r)
+    comp, _ = ndi.label(fg)
+    by_comp: dict[int, list[int]] = {}
+    for k, (x, y, r) in enumerate(seeds):
+        c = int(comp[int(round(y)), int(round(x))])
+        if c:
+            by_comp.setdefault(c, []).append(k)
+    lab = np.zeros((H, W), np.int32)
+    for c, sl in enumerate(ndi.find_objects(comp), 1):
+        if sl is None:
+            continue
+        ys, xs = np.nonzero(comp[sl] == c)
+        ys, xs = ys + sl[0].start, xs + sl[1].start
+        ks = by_comp.get(c)
+        if not ks:
+            # 원이 안 잡힌 덩어리(찌그러진·불규칙 입자)는 통째로 입자 하나
+            if dist[ys, xs].max() >= max(min_r, 2):
+                seeds.append((float(xs.mean()), float(ys.mean()), float(dist[ys, xs].max())))
+                lab[ys, xs] = len(seeds)
+            continue
+        # 붙은 입자 나누기: 픽셀마다 (씨앗 중심까지 거리 − 씨앗 반지름)이 가장 작은 씨앗.
+        # 맞닿은 두 원은 접점에서 정확히 갈린다(거리 지도 유역 분할은 테두리 높이가 같아 옆 입자가 감싸 버림)
+        S = np.array([seeds[k] for k in ks])
+        cost = np.hypot(xs[:, None] - S[:, 0], ys[:, None] - S[:, 1]) - S[:, 2]
+        lab[ys, xs] = np.array(ks)[cost.argmin(1)] + 1
+
+    sat_parent = _split_protrusions(lab, satellite_ratio)
+    parts, objs = [], ndi.find_objects(lab)
+    for k, sl in enumerate(objs):
+        if sl is None:
+            continue
+        m = lab[sl] == k + 1
+        area = int(m.sum())
+        if area < 12:
+            continue
+        ys, xs = np.nonzero(m)
+        ys, xs = ys + sl[0].start, xs + sl[1].start
+        edge = xs.min() <= 1 or ys.min() <= 1 or xs.max() >= W - 2 or ys.max() >= H - 2
+        cnt, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        c = max(cnt, key=cv2.contourArea)
+        a, b, ang = feret(c.reshape(-1, 2) + [sl[1].start, sl[0].start])
+        ecd = 2 * np.sqrt(area / np.pi)
+        parts.append({
+            "label": k + 1, "edge": edge, "cx": float(xs.mean()), "cy": float(ys.mean()),
+            "area": area, "perimeter": float(cv2.arcLength(c, True)), "ecd": float(ecd),
+            "a": a, "b": b, "angle": ang,
+            "weight": float(W * H / max((W - ecd) * (H - ecd), 1.0)),
+        })
+    by_label = {p["label"]: p for p in parts}
+
+    # 맞닿은 이웃: 입자 테두리 픽셀 바로 옆(3×3)의 다른 라벨
+    def neighbours(p):
+        sl = objs[p["label"] - 1]
+        y1, y2 = max(0, sl[0].start - 2), min(H, sl[0].stop + 2)
+        x1, x2 = max(0, sl[1].start - 2), min(W, sl[1].stop + 2)
+        L = lab[y1:y2, x1:x2]
+        m = L == p["label"]
+        border = m & ~ndi.binary_erosion(m)
+        touch = {}
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                sh = np.roll(np.roll(L, dy, 0), dx, 1)
+                for q in np.unique(sh[border]):
+                    if q not in (0, p["label"]) and q in by_label:
+                        touch.setdefault(int(q), np.zeros_like(border))
+                        touch[int(q)] |= border & (sh == q)
+        return {q: int(t.sum()) for q, t in touch.items()}, int(border.sum())
+
+    nb = {p["label"]: neighbours(p) for p in parts}
+    for p in parts:
+        p["satellite_of"], p["satellites"] = None, 0
+    # 위성: 맞닿은 이웃 중 가장 큰 입자보다 지름이 satellite_ratio 이하인 작은 입자
+    # (윤곽에서 떼어 낸 조각은 붙어 있던 입자의 위성)
+    for p in parts:
+        if p["label"] in sat_parent:
+            big = by_label.get(sat_parent[p["label"]])
+        else:
+            big = max((by_label[q] for q in nb[p["label"]][0]), key=lambda q: q["ecd"], default=None)
+            if big is not None and p["ecd"] > satellite_ratio * big["ecd"]:
+                big = None
+        if big is not None:
+            p["satellite_of"] = big["label"]
+            big["satellites"] += 1
+    # 겹침: 위성이 아닌 다른 입자와 맞닿은 테두리 비율
+    for p in parts:
+        touch, nborder = nb[p["label"]]
+        c = sum(n for q, n in touch.items() if by_label[q]["satellite_of"] is None)
+        p["contact"] = c / max(nborder, 1)
+        p["overlap"] = p["satellite_of"] is None and p["contact"] >= overlap_frac
+    # 가장자리 입자는 이웃 판정에만 쓰고 뺀다. 번호는 남은 입자 순서
+    # (가장자리 입자에 붙은 위성도 같이 뺀다)
+    kept = [p for p in parts if not p["edge"]
+            and not (p["satellite_of"] is not None and by_label[p["satellite_of"]]["edge"])]
+    ids = {p["label"]: i for i, p in enumerate(kept)}
+    for i, p in enumerate(kept):
+        p["id"] = i
+        p["satellite_of"] = ids.get(p["satellite_of"]) if p["satellite_of"] is not None else None
+    return kept, lab
+
+
+def size_of(p: dict, basis: str = DEFAULTS["size_basis"]) -> float:
+    """D1 기준 크기(픽셀)."""
+    return {"ecd": p["ecd"], "mean_ab": (p["a"] + p["b"]) / 2, "a": p["a"], "b": p["b"]}[basis]
+
+
+def sphericity(p: dict, kind: str = DEFAULTS["sphericity"]) -> float:
+    """D3: a/b(1 이상) 또는 b/a(0~1)."""
+    return p["a"] / p["b"] if kind == "a/b" else p["b"] / p["a"]
+
+
+def _wmedian(v: np.ndarray, w: np.ndarray) -> float:
+    o = np.argsort(v)
+    c = np.cumsum(w[o]) / w.sum()
+    return float(v[o][np.searchsorted(c, 0.5)])
+
+
+def summarize(parts: list[dict], um_per_px: float | None, opts: dict | None = None) -> dict:
+    """사진 한 장 요약(µm, 눈금이 없으면 픽셀). 위성은 입자 수에서 빼고, 겹친 입자는 형상 통계에서 뺀다."""
+    o = {**DEFAULTS, **(opts or {})}
+    s = um_per_px or 1.0
+    main = [p for p in parts if p["satellite_of"] is None]
+    shape = [p for p in main if not p["overlap"]]
+    out = {"unit": "µm" if um_per_px else "px", "n": len(main), "n_shape": len(shape),
+           "n_satellite": len(parts) - len(main), "shape_ok": len(shape) >= o["min_particles"],
+           "min_satellite": MIN_SAT_PX * s, "size_basis": o["size_basis"], "sphericity_def": o["sphericity"]}
+    if main:
+        d = np.array([size_of(p, o["size_basis"]) * s for p in main])
+        w = np.array([p["weight"] for p in main])
+        out.update(size_min=float(d.min()), size_median=_wmedian(d, w), size_max=float(d.max()))
+    if shape:
+        ab = np.array([p["a"] / p["b"] for p in shape])
+        sp = ab if o["sphericity"] == "a/b" else 1 / ab
+        out.update(sphericity_mean=float(sp.mean()),
+                   distorted_pct=float(100 * (ab >= o["distorted_ab"]).mean()),
+                   satellite_pct=float(100 * np.mean([p["satellites"] > 0 for p in shape])),
+                   satellites_per_particle=float(np.mean([p["satellites"] for p in shape])))
+    return out
+
+
+def analyze(path: str | Path, opts: dict | None = None) -> dict:
+    """사진 한 장: 눈금 + 입자 + 요약. 눈금을 못 읽으면 um_per_px=None(픽셀 단위 요약, 화면에서 직접 입력)."""
+    o = {**DEFAULTS, **(opts or {})}
+    gray = load_gray(path)
+    sc = read_scale(gray)
+    parts, _ = find_particles(gray, sc["y0"], satellite_ratio=o["satellite_ratio"], overlap_frac=o["overlap_frac"])
+    return {"file": str(path), "scale": sc, "particles": parts,
+            "summary": summarize(parts, sc["um_per_px"], o), "analysis_version": ANALYSIS_VERSION}
