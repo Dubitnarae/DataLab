@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS results (
     value, unit TEXT, analysis_version TEXT NOT NULL, PRIMARY KEY (measurement_id, key));
 CREATE TABLE IF NOT EXISTS tags (
     sample_id INTEGER NOT NULL REFERENCES samples(id), tag TEXT NOT NULL, PRIMARY KEY (sample_id, tag));
+CREATE TABLE IF NOT EXISTS psa_links (
+    sample_id INTEGER NOT NULL REFERENCES samples(id), psa_key TEXT NOT NULL, record_json TEXT NOT NULL,
+    PRIMARY KEY (sample_id, psa_key));
 """
 
 
@@ -112,6 +115,28 @@ class Store:
             " ORDER BY s.name, m.file_name", (digest, digest)).fetchall()
         return [{"sha": sha, "sample": s, "file_name": f, "meta": json.loads(meta),
                  "path": self.root / "originals" / f"{sha}{Path(f).suffix.lower()}"} for sha, s, f, meta in rows]
+
+    def fill_sample(self, name: str, lot: str, process: str):
+        """시료의 빈 로트·공정 칸만 채운다(사용자가 적은 값은 그대로)."""
+        with self.con:
+            self.con.execute("UPDATE samples SET lot = COALESCE(lot, ?), process = COALESCE(process, ?) WHERE name = ?",
+                             (lot or None, process or None, name))
+
+    def psa_links(self, sample: str) -> dict[str, dict]:
+        """시료에 연결해 둔 PSA 기록 {key: 저장 당시 기록}."""
+        rows = self.con.execute("SELECT l.psa_key, l.record_json FROM psa_links l JOIN samples s ON s.id = l.sample_id"
+                                " WHERE s.name = ?", (sample,)).fetchall()
+        return {k: json.loads(r) for k, r in rows}
+
+    def set_psa_links(self, sample: str, records: dict[str, dict], lot: str = "", process: str = ""):
+        """시료의 PSA 연결을 records 로 바꾼다. PSA 목록이 바뀌어도 그릴 수 있게 기록을 통째로 저장."""
+        with self.con:
+            self.con.execute("INSERT OR IGNORE INTO samples (name, created_at) VALUES (?, ?)", (sample, _now()))
+            sid = self.con.execute("SELECT id FROM samples WHERE name = ?", (sample,)).fetchone()[0]
+            self.con.execute("DELETE FROM psa_links WHERE sample_id = ?", (sid,))
+            self.con.executemany("INSERT INTO psa_links VALUES (?, ?, ?)",
+                                 [(sid, k, json.dumps(r, ensure_ascii=False)) for k, r in records.items()])
+        self.fill_sample(sample, lot, process)
 
     def counts(self) -> tuple[int, int]:
         """(시료 수, 측정 수)."""
@@ -232,6 +257,8 @@ class Store:
                 meas = o.execute("SELECT id, sample_id, kind, file_sha256, file_name, measured_at, instrument,"
                                  " raw_meta_json, created_at FROM measurements").fetchall()
                 results = o.execute("SELECT measurement_id, key, value, unit, analysis_version FROM results").fetchall()
+                links = (o.execute("SELECT sample_id, psa_key, record_json FROM psa_links").fetchall()  # v0.7 백업엔 없음
+                         if o.execute("SELECT 1 FROM sqlite_master WHERE name = 'psa_links'").fetchone() else [])
             finally:
                 o.close()
         finally:
@@ -252,6 +279,8 @@ class Store:
                     self.con.execute(f"UPDATE samples SET {f} = COALESCE({f}, ?) WHERE name = ?", (v, name))
             self.con.executemany("INSERT OR IGNORE INTO tags (sample_id, tag) SELECT id, ? FROM samples WHERE name = ?",
                                  [(t, name_of[sid]) for sid, t in tags])
+            self.con.executemany("INSERT OR IGNORE INTO psa_links SELECT id, ?, ? FROM samples WHERE name = ?",
+                                 [(k, r, name_of[sid]) for sid, k, r in links])
             res_of: dict[int, list] = {}
             for mid, *r in results:
                 res_of.setdefault(mid, []).append(r)

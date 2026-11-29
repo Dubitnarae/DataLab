@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleS
                                QHBoxLayout, QInputDialog, QLineEdit, QListWidget, QPushButton, QSplitter, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from datalab import db, updater
-from datalab.analysis import sem
+from datalab.analysis import link, sem
 from datalab.gui import theme
 from datalab.gui.tabs import _copy_table, _fill_table
 
@@ -140,6 +140,10 @@ class SemTab(QWidget):
         self.find_sections = QCheckBox("단면 사진도 찾기")
         self.find_sections.setToolTip("단면의 크기는 잘린 면이라 실제 지름보다 작습니다.")
         lv.addWidget(self.find_sections)
+        psa_b = QPushButton("PSA 겹쳐 보기...")
+        psa_b.setToolTip("고른 분말 겉모습 사진의 입자 크기를 PSA 뷰어의 분포 곡선과 겹쳐 봅니다.")
+        psa_b.clicked.connect(lambda _: self.show_psa())
+        lv.addWidget(psa_b)
         lv.addWidget(theme.hint("파랑 정상 · 보라 찌그러짐 · 주황 겹침(형상 통계 제외) · 빨강 위성. "
                                 "사진에서 입자를 누르면 표에서 골라집니다. 사진 가장자리에 걸린 것은 재지 않습니다."))
         theme.card(left)
@@ -289,7 +293,9 @@ class SemTab(QWidget):
             store = db.Store(self._db_root())
             try:
                 for p in todo:
-                    self._save_one(store, p, (name or p["path"].parent.name).strip())
+                    sample = (name or p["path"].parent.name).strip()
+                    self._save_one(store, p, sample)
+                    store.fill_sample(sample, *link.lot_stage(p["path"], sample))
                     saved += 1
             finally:
                 store.close()
@@ -318,6 +324,33 @@ class SemTab(QWidget):
                 "edited": bool(r.get("edited")), "um_manual": p.get("um_manual"), "particles": r["particles"]}
         store.add_measurement(p["path"], "SEM", sample, results, sem.ANALYSIS_VERSION, meta=meta)
         p["sha"] = db.sha256(p["path"])
+
+    def show_psa(self, library: Path = link.PSA_LIBRARY):
+        """고른 분말 겉모습 사진(눈금 있는 것)의 입자 크기를 모아 PSA 겹쳐 보기 창을 연다."""
+        from datalab.gui.psa_dialog import PsaDialog
+
+        todo = [p for p in (self.photos[i] for i in self._selected_rows())
+                if p["result"] and p["kind"] == sem.MEASURED_KINDS[0] and p["result"]["scale"]["um_per_px"]]
+        basis = self.opts()["size_basis"]
+        sizes = np.array([sem.size_of(q, basis) * p["result"]["scale"]["um_per_px"]
+                          for p in todo for q in p["result"]["particles"] if q["satellite_of"] is None])
+        if not len(sizes):
+            self.mw.status.setText("눈금까지 읽은 분말 겉모습 사진을 목록에서 고르세요(Ctrl+A 로 여러 장).")
+            return None
+        name = todo[0]["path"].parent.name
+        try:  # DB에 저장한 사진이면 그 시료 이름
+            if todo[0]["sha"] and (self._db_root() / "datalab.sqlite").exists():
+                store = db.Store(self._db_root())
+                try:
+                    saved = store.sem_saved(todo[0]["sha"])
+                finally:
+                    store.close()
+                name = saved[0]["sample"] if saved else name
+        except (OSError, sqlite3.Error, ValueError) as e:
+            self.mw.status.setText(f"저장한 시료 이름을 못 읽었습니다: {e}")
+        self._psa = PsaDialog(self, self._db_root(), name, [p["path"] for p in todo], sizes, SIZE_BASES[basis], library)
+        self._psa.show()
+        return self._psa
 
     def find_db(self) -> int:
         """크기가 비슷한 입자가 있는 저장 사진을 입자 수 순으로 목록에 열고 그 입자를 표시. 돌려줌: 사진 수."""
