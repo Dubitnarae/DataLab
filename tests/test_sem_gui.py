@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 from PySide6.QtWidgets import QInputDialog
 
+from datalab import db
 from datalab.analysis import sem
 
 
@@ -88,3 +89,49 @@ def test_sem_tab(qtbot, tmp_path, monkeypatch):
     assert [p["kind"] for p in tab.photos] == ["벌크 단면"] * 2
     w.remove_selected()
     assert not tab.photos and tab.list.count() == 0
+
+
+def test_sem_db_save_restore_find(qtbot, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    from datalab.gui.main_window import MainWindow
+
+    img = np.full((600, 800), 40, np.uint8)
+    cv2.circle(img, (250, 250), 60, 160, -1)
+    folder = tmp_path / "LotA"
+    folder.mkdir()
+    f = folder / "powder.png"
+    cv2.imencode(".png", img)[1].tofile(str(f))
+    monkeypatch.setattr(sem, "_read_text", lambda crop: "")
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (a[4], True))
+
+    def window():
+        w = MainWindow()
+        qtbot.addWidget(w)
+        w.db_root = tmp_path / "data"
+        return w, w.sem_tab
+
+    w, tab = window()
+    w.open_paths([str(f)])
+    qtbot.waitUntil(lambda: tab.photos[0]["result"] is not None and tab._worker is None, timeout=30000)
+    assert tab.find_db() == 0  # 저장 전에는 DB 를 만들지 않음
+    assert not (tmp_path / "data").exists()
+    tab.photos[0]["um_manual"] = 0.25  # 눈금 없는 합성 사진: 직접 입력한 것처럼
+    tab.photos[0]["result"]["scale"]["um_per_px"] = 0.25
+    tab.photos[0]["result"]["edited"] = True
+    w.save_to_db()  # Ctrl+D 는 SEM 탭이면 사진 저장
+    store = db.Store(w.db_root)
+    assert store.samples("", "SEM")[0]["name"] == "LotA"
+    store.close()
+
+    w, tab = window()
+    w.open_paths([str(f)])  # 다시 열면 재지 않고 저장본
+    assert tab._worker is None and tab.photos[0]["result"]["edited"]
+    assert tab.photos[0]["result"]["scale"]["um_per_px"] == 0.25 and tab.particle_table.rowCount() == 1
+
+    w, tab = window()
+    tab.find_um.setValue(30)  # 지름 120픽셀 × 0.25
+    assert tab.find_db() == 1
+    assert tab.list.item(0).text().startswith("powder.png") and "30µm 부근 1개" in tab.list.item(0).text()
+    assert tab.find_db() == 1 and len(tab.photos) == 1  # 다시 찾아도 겹쳐 열지 않음
+    tab.find_um.setValue(50)
+    assert tab.find_db() == 0 and "부근" not in tab.list.item(0).text()

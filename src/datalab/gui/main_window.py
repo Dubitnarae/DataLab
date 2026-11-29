@@ -629,6 +629,8 @@ class MainWindow(QMainWindow):
     def save_to_db(self) -> tuple[int, int]:
         """체크한 시료의 원본·해석 결과를 DB에 기록한다. VSM 결과는 보정(오프셋·배경)·데이터 처리 전 원본 값.
         워크시트 열 계산으로 만든 시료는 원본 파일이 같아 원래 결과를 덮으므로 뺀다. 돌려줌: (새로, 갱신)."""
+        if self.main_tabs.currentWidget() is self.sem_tab:  # Ctrl+D
+            return self.sem_tab.save_db(), 0
         sel = [it for it in self.checked() if not it.get("derived")]
         if not sel:
             self.status.setText("DB에 저장할 시료를 체크하세요")

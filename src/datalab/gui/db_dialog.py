@@ -30,7 +30,7 @@ class DbDialog(QDialog):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._fill_samples)
         self.kind = QComboBox()
-        self.kind.addItems(["전체", "VSM", "XRD"])
+        self.kind.addItems(["전체", "VSM", "XRD", "SEM"])
         self.kind.currentTextChanged.connect(self._fill_samples)
         top = QHBoxLayout()
         top.addWidget(self.search, 1)

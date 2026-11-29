@@ -44,6 +44,11 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _plain(o):
+    """JSON 에 numpy 값·배열(SEM 입자 윤곽)을 숫자 그대로."""
+    return o.tolist() if hasattr(o, "tolist") else str(o)
+
+
 def _copy_verified(src: Path, dest: Path, digest: str):
     """dest가 없으면 src를 복사하고 SHA256을 대조한다. 다르면 지우고 OSError."""
     if dest.exists():
@@ -72,7 +77,7 @@ class Store:
                         meta: dict | None = None) -> tuple[int, bool]:
         """원본을 복사하고 측정·결과를 기록한다. results = {key: (value, unit)}.
 
-        같은 원본(SHA256)이 이미 있으면 측정은 그대로 두고 결과만 새 값으로 바꾼다. 돌려줌: (측정 id, 새로 넣었나).
+        같은 원본(SHA256)이 이미 있으면 측정은 그대로 두고 결과(와 meta 를 줬으면 meta)만 새 값으로 바꾼다. 돌려줌: (측정 id, 새로 넣었나).
         """
         path = Path(path)
         digest = sha256(path)
@@ -87,14 +92,26 @@ class Store:
                     "INSERT INTO measurements (sample_id, kind, file_sha256, file_name, measured_at, instrument,"
                     " raw_meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     (sid, kind, digest, path.name, measured_at, instrument,
-                     json.dumps(meta or {}, ensure_ascii=False, default=str), _now())).lastrowid
+                     json.dumps(meta or {}, ensure_ascii=False, default=_plain), _now())).lastrowid
             else:
                 mid = row[0]
+                if meta is not None:
+                    self.con.execute("UPDATE measurements SET raw_meta_json = ? WHERE id = ?",
+                                     (json.dumps(meta, ensure_ascii=False, default=_plain), mid))
                 self.con.execute("DELETE FROM results WHERE measurement_id = ?", (mid,))
             self.con.executemany(
                 "INSERT INTO results (measurement_id, key, value, unit, analysis_version) VALUES (?, ?, ?, ?, ?)",
                 [(mid, k, v, u, analysis_version) for k, (v, u) in results.items() if v is not None])
         return mid, new
+
+    def sem_saved(self, digest: str | None = None) -> list[dict]:
+        """저장한 SEM 사진: sha·sample·file_name·path(원본 사본)·meta. digest 를 주면 그 원본만."""
+        rows = self.con.execute(
+            "SELECT m.file_sha256, s.name, m.file_name, m.raw_meta_json FROM measurements m"
+            " JOIN samples s ON s.id = m.sample_id WHERE m.kind = 'SEM' AND (? IS NULL OR m.file_sha256 = ?)"
+            " ORDER BY s.name, m.file_name", (digest, digest)).fetchall()
+        return [{"sha": sha, "sample": s, "file_name": f, "meta": json.loads(meta),
+                 "path": self.root / "originals" / f"{sha}{Path(f).suffix.lower()}"} for sha, s, f, meta in rows]
 
     def counts(self) -> tuple[int, int]:
         """(시료 수, 측정 수)."""

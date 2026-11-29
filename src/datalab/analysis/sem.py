@@ -329,6 +329,20 @@ def toggle_satellite(parts: list[dict], i: int) -> bool:
     return True
 
 
+def from_saved(meta: dict) -> dict:
+    """DB 에 저장한 것(JSON)을 analyze 결과 모양으로."""
+    parts = [{**p, "contour": np.array(p["contour"], np.int32)} for p in meta["particles"]]
+    return {"scale": meta["scale"], "particles": parts, "face_pct": meta["face_pct"], "edited": meta["edited"]}
+
+
+def near_size(parts: list[dict], um_per_px: float | None, size_um: float, basis: str = DEFAULTS["size_basis"],
+              tol: float = 0.1) -> list[int]:
+    """기준 크기가 size_um ± tol(D8: 10 %)인 입자 번호. 눈금이 없으면 빈 목록."""
+    if not um_per_px:
+        return []
+    return [i for i, p in enumerate(parts) if abs(size_of(p, basis) * um_per_px - size_um) <= tol * size_um + 1e-9]
+
+
 def _disk(d: int) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))
 

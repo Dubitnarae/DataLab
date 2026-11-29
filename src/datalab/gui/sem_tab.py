@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 
 import cv2
@@ -16,9 +17,9 @@ from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-                               QHBoxLayout, QInputDialog, QListWidget, QPushButton, QSplitter, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
+                               QHBoxLayout, QInputDialog, QLineEdit, QListWidget, QPushButton, QSplitter, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
 
-from datalab import updater
+from datalab import db, updater
 from datalab.analysis import sem
 from datalab.gui import theme
 from datalab.gui.tabs import _copy_table, _fill_table
@@ -64,7 +65,8 @@ class SemTab(QWidget):
     def __init__(self, mw):
         super().__init__()
         self.mw = mw
-        self.photos: list[dict] = []  # {path, kind, result, error}
+        self.photos: list[dict] = []  # {path, name, sha, kind, result, error}
+        self._find: float | None = None  # 찾는 중인 크기(µm)
         self._worker: _Measure | None = None
         self._stopping = False
         self._mark = None
@@ -120,6 +122,24 @@ class SemTab(QWidget):
         form.addRow("찌그러짐 a/b ≥", self.dist)
         form.addRow(self.numbers)
         lv.addLayout(form)
+        save_b = QPushButton("고른 사진 DB에 저장")
+        save_b.setToolTip("원본·입자 윤곽·손 수정을 저장합니다(Ctrl+D). 같은 사진을 다시 열면 저장한 것을 불러옵니다.")
+        save_b.clicked.connect(lambda _: self.save_db())
+        lv.addWidget(save_b)
+        self.find_um = QDoubleSpinBox()
+        self.find_um.setRange(0.1, 100000)
+        self.find_um.setValue(30)
+        self.find_um.setSuffix(" µm")
+        self.find_um.setToolTip("크기 기준으로 이 값 ±10 % 인 입자가 있는 사진을 DB에서 찾습니다.")
+        find_b = QPushButton("DB에서 찾기")
+        find_b.clicked.connect(lambda _: self.find_db())
+        find_row = QHBoxLayout()
+        find_row.addWidget(self.find_um, 1)
+        find_row.addWidget(find_b)
+        lv.addLayout(find_row)
+        self.find_sections = QCheckBox("단면 사진도 찾기")
+        self.find_sections.setToolTip("단면의 크기는 잘린 면이라 실제 지름보다 작습니다.")
+        lv.addWidget(self.find_sections)
         lv.addWidget(theme.hint("파랑 정상 · 보라 찌그러짐 · 주황 겹침(형상 통계 제외) · 빨강 위성. "
                                 "사진에서 입자를 누르면 표에서 골라집니다. 사진 가장자리에 걸린 것은 재지 않습니다."))
         theme.card(left)
@@ -211,11 +231,11 @@ class SemTab(QWidget):
 
     def add_paths(self, paths):
         have = {p["path"] for p in self.photos}
-        new = [Path(p) for p in paths if Path(p) not in have]
+        new = list(dict.fromkeys(Path(p) for p in paths if Path(p) not in have))
         if not new:
             return
         first = len(self.photos)
-        self.photos += [{"path": p, "kind": sem.guess_kind(p), "result": None, "error": ""} for p in new]
+        self.photos += [self._new_photo(p) for p in new]
         self.list.blockSignals(True)
         self.list.addItems([""] * len(new))
         self.list.blockSignals(False)
@@ -224,6 +244,122 @@ class SemTab(QWidget):
         self.list.setCurrentRow(first)
         self._fill_summary()
         self._start_next()
+
+    def _db_root(self) -> Path:
+        return Path(getattr(self.mw, "db_root", db.DATA_DIR))
+
+    def _new_photo(self, path: Path) -> dict:
+        """DB에 저장해 둔 사진(원본 SHA256 같음)이면 다시 재지 않고 저장한 결과·수정을 불러온다."""
+        photo = {"path": path, "name": path.name, "sha": None, "kind": sem.guess_kind(path),
+                 "result": None, "error": ""}
+        if not (self._db_root() / "datalab.sqlite").exists():
+            return photo
+        try:
+            photo["sha"] = db.sha256(path)
+            store = db.Store(self._db_root())
+            try:
+                saved = store.sem_saved(photo["sha"])
+            finally:
+                store.close()
+            if saved:
+                meta = saved[0]["meta"]
+                photo.update(result=sem.from_saved(meta), kind=meta["kind"], name=saved[0]["file_name"],
+                             um_manual=meta.get("um_manual"))
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as e:
+            self.mw.status.setText(f"SEM 저장본을 못 읽어 다시 잽니다: {path.name} — {e}")
+        return photo
+
+    # ------------------------------------------------------------ DB
+    def save_db(self) -> int:
+        """고른 사진 중 다 잰 것을 저장. 시료 이름은 사진 폴더 이름(한 폴더면 물어봄). 돌려줌: 저장한 수."""
+        todo = [self.photos[i] for i in self._selected_rows()]
+        todo = [p for p in todo if p["result"] and p["kind"] in sem.MEASURED_KINDS]
+        if not todo:
+            self.mw.status.setText("다 잰 사진을 목록에서 고르세요.")
+            return 0
+        folders = {p["path"].parent.name for p in todo}
+        name = None
+        if len(folders) == 1:
+            name, ok = QInputDialog.getText(self, "DB에 저장", f"사진 {len(todo)}장을 저장할 시료 이름",
+                                            QLineEdit.EchoMode.Normal, folders.pop())
+            if not ok or not name.strip():
+                return 0
+        saved = 0
+        try:
+            store = db.Store(self._db_root())
+            try:
+                for p in todo:
+                    self._save_one(store, p, (name or p["path"].parent.name).strip())
+                    saved += 1
+            finally:
+                store.close()
+        except (OSError, sqlite3.Error) as e:
+            self.mw.status.setText(f"SEM 저장 실패({saved}/{len(todo)}장 저장됨): {e}")
+            return saved
+        self.mw.status.setText(f"SEM 사진 {saved}장을 DB에 저장했습니다.")
+        return saved
+
+    def _save_one(self, store, p: dict, sample: str):
+        r, o = p["result"], self.opts()
+        um = r["scale"]["um_per_px"]
+        s = sem.summarize(r["particles"], um, o)
+        size = SIZE_BASES[o["size_basis"]]
+        shape = s["shape_ok"]
+        results = {"사진 종류": (p["kind"], ""), "µm/픽셀": (um, ""), "입자 수": (s["n"], ""),
+                   f"최소 {size}": (s.get("size_min"), s["unit"]),
+                   f"중앙 {size}": (s.get("size_median"), s["unit"]),
+                   f"최대 {size}": (s.get("size_max"), s["unit"]),
+                   f"평균 구형도 {o['sphericity']}": (s.get("sphericity_mean") if shape else None, ""),
+                   "찌그러짐": (s.get("distorted_pct") if shape else None, "%"),
+                   "위성": (s.get("satellite_pct") if shape and p["kind"] != sem.COMPACT else None, "%"),
+                   "잘린 면 면적": (r.get("face_pct"), "%"),
+                   "손 수정": ("예" if r.get("edited") else "아니오", "")}
+        meta = {"kind": p["kind"], "scale": r["scale"], "face_pct": r.get("face_pct"),
+                "edited": bool(r.get("edited")), "um_manual": p.get("um_manual"), "particles": r["particles"]}
+        store.add_measurement(p["path"], "SEM", sample, results, sem.ANALYSIS_VERSION, meta=meta)
+        p["sha"] = db.sha256(p["path"])
+
+    def find_db(self) -> int:
+        """크기가 비슷한 입자가 있는 저장 사진을 입자 수 순으로 목록에 열고 그 입자를 표시. 돌려줌: 사진 수."""
+        size, basis = self.find_um.value(), self.opts()["size_basis"]
+        kinds = sem.MEASURED_KINDS if self.find_sections.isChecked() else sem.MEASURED_KINDS[:1]
+        found = []
+        try:
+            if (self._db_root() / "datalab.sqlite").exists():
+                store = db.Store(self._db_root())
+                try:
+                    # shortcut: 저장 사진을 모두 읽어 거름 — 수천 장이 되면(NAS 일괄 처리) 입자 표를 따로 둠
+                    for row in store.sem_saved():
+                        m = row["meta"]
+                        if m["kind"] in kinds:
+                            r = sem.from_saved(m)
+                            n = len(sem.near_size(r["particles"], r["scale"]["um_per_px"], size, basis))
+                            if n:
+                                found.append((n, row))
+                finally:
+                    store.close()
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as e:
+            self.mw.status.setText(f"SEM 검색 실패: {e}")
+            return 0
+        found.sort(key=lambda f: -f[0])
+        self._find = size if found else None
+        have = {p["sha"] for p in self.photos if p["sha"]}
+        self.add_paths([row["path"] for _, row in found if row["sha"] not in have and row["path"].exists()])
+        for i in range(len(self.photos)):
+            self._label(i)
+        if found:
+            first = next((i for i, p in enumerate(self.photos) if p["sha"] == found[0][1]["sha"]), -1)
+            if first >= 0:
+                self.list.setCurrentRow(first)
+        self.show_photo()
+        self.mw.status.setText(f"{size:g} µm ±10 % 입자가 있는 저장 사진 {len(found)}장")
+        return len(found)
+
+    def _hits(self, p: dict) -> list[int]:
+        if self._find is None or not p["result"] or p["kind"] not in sem.MEASURED_KINDS:
+            return []
+        r = p["result"]
+        return sem.near_size(r["particles"], r["scale"]["um_per_px"], self._find, self.opts()["size_basis"])
 
     def _selected_rows(self) -> list[int]:
         rows = sorted(self.list.row(it) for it in self.list.selectedItems())
@@ -281,8 +417,10 @@ class SemTab(QWidget):
             n = sem.summarize(p["result"]["particles"], None)["n"]
             state = (f"{n}개" + ("" if p["result"]["scale"]["um_per_px"] else " · 눈금 못 읽음")
                      + (" · 수정됨" if p["result"].get("edited") else ""))
+            if self._hits(p):
+                state += f" · {self._find:g}µm 부근 {len(self._hits(p))}개"
         item = self.list.item(i)
-        item.setText(f"{p['path'].name}  —  {state}")
+        item.setText(f"{p['name']}  —  {state}")
         item.setToolTip(p["error"] or str(p["path"]))
 
     # ------------------------------------------------------------ 측정
@@ -333,6 +471,8 @@ class SemTab(QWidget):
             (updater.config_dir() / "sem.json").write_text(json.dumps(self.opts()), encoding="utf-8")
         except OSError as e:
             self.mw.status.setText(f"SEM 설정 저장 실패: {e}")
+        for i in range(len(self.photos)):  # 크기 기준이 바뀌면 찾은 입자 수도 바뀜
+            self._label(i)
         self.show_photo(keep_view=True)
         self._fill_summary()
 
@@ -488,6 +628,10 @@ class SemTab(QWidget):
                 closed = [np.vstack([q["contour"], q["contour"][:1]]) for q in parts]
                 ax.add_collection(LineCollection(closed, colors=[COLORS[state_of(q, d)] for q in parts],
                                                  linewidths=1.0), autolim=False)
+                hits = self._hits(p)
+                if hits:  # 찾는 크기의 입자는 굵은 노랑
+                    ax.add_collection(LineCollection([closed[i] for i in hits], colors="#FFD600",
+                                                     linewidths=3.0), autolim=False)
                 if self.numbers.isChecked():
                     for q in parts:
                         ax.text(q["cx"], q["cy"], str(q["id"] + 1), color="yellow", fontsize=7,
@@ -520,7 +664,7 @@ class SemTab(QWidget):
         o, rows = self.opts(), []
         for p in self.photos:
             r = p["result"]
-            row = [p["path"].name, p["kind"] + (" · 수정됨" if r and r.get("edited") else "")]
+            row = [p["name"], p["kind"] + (" · 수정됨" if r and r.get("edited") else "")]
             if not r or p["kind"] not in sem.MEASURED_KINDS:
                 rows.append(row + ["실패" if p["error"] else ""] + [""] * 9)
                 continue
