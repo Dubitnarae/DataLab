@@ -85,7 +85,7 @@ def save_photo(store, p: dict, sample: str, o: dict):
 
 
 class _Batch(QThread):
-    """폴더 아래 사진을 모두 재서 DB에 저장. 이미 저장한 원본(SHA256)은 건너뛰므로 멈췄다 다시 돌리면 이어 한다."""
+    """폴더 아래 사진을 모두 재서 DB에 저장. 이미 저장한 원본은 건너뛰고(옛 해석 버전은 다시 잼) 이어 한다."""
 
     progress = Signal(str)
     done = Signal(str)
@@ -133,7 +133,7 @@ class _Batch(QThread):
                     rows.append([str(f), "재지 않는 종류", kind, "", "", "", ""])
                     continue
                 try:
-                    if store.has(db.sha256(f)):  # 손으로 고쳐 둔 것을 덮지 않음
+                    if store.up_to_date(db.sha256(f), sem.ANALYSIS_VERSION):  # 손으로 고쳐 둔 것을 덮지 않음
                         count["이미 있음"] += 1
                         continue
                     sample = link.sample_name(f)

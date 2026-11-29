@@ -107,9 +107,15 @@ class Store:
                 [(mid, k, v, u, analysis_version) for k, (v, u) in results.items() if v is not None])
         return mid, new
 
-    def has(self, digest: str) -> bool:
-        """같은 원본(SHA256)의 측정이 이미 있는가."""
-        return self.con.execute("SELECT 1 FROM measurements WHERE file_sha256 = ?", (digest,)).fetchone() is not None
+    def up_to_date(self, digest: str, analysis_version: str) -> bool:
+        """같은 원본(SHA256)이 있고 다시 잴 필요가 없는가: 지금 해석 버전이거나 손으로 고친 것."""
+        row = self.con.execute("SELECT id, raw_meta_json FROM measurements WHERE file_sha256 = ?", (digest,)).fetchone()
+        if row is None:
+            return False
+        if json.loads(row[1] or "{}").get("edited"):
+            return True
+        return self.con.execute("SELECT 1 FROM results WHERE measurement_id = ? AND analysis_version = ?",
+                                (row[0], analysis_version)).fetchone() is not None
 
     def sem_saved(self, digest: str | None = None) -> list[dict]:
         """저장한 SEM 사진: sha·sample·file_name·path(원본 사본)·meta. digest 를 주면 그 원본만."""

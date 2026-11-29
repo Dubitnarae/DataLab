@@ -34,7 +34,7 @@ def test_feret_rectangle():
 
 
 @pytest.mark.parametrize("texts, um", [
-    (["100μm-"], 100), (["50%m"], 50), (["5um"], 5), (["500 nm"], 0.5),
+    (["100μm-"], 100), (["50%m"], 50), (["5um"], 5), (["500 nm"], 0.5), (["50mm"], 50), (["1mm"], 1000),  # 50mm 는 50µm 를 잘못 읽은 것
     (["101 um", "10μm"], 10),  # µ 를 1 로 읽은 값은 버리고 다음 시도
     (["wng", "", ""], None),
 ])
@@ -194,3 +194,18 @@ def test_manual_edits():
     assert [p["id"] for p in parts] == [0, 1] and parts[1]["satellite_of"] == 0
     sem.delete_particle(parts, 0)
     assert parts[0]["satellite_of"] is None and not sem.toggle_satellite(parts, 0)
+
+
+def test_touching_cluster_keeps_gap_and_neighbours():
+    """붙은 입자들이 둘러싼 검은 빈틈은 배경이고, 원 검출이 놓쳐도 이웃이 큰 입자를 삼키지 않는다."""
+    img = canvas()
+    centers = [(300, 230), (430, 230), (300, 360), (430, 360)]  # 가운데에 오목한 빈틈
+    for c in centers:
+        blob(img, c, (68, 68))
+    assert not sem.foreground(img)[295, 365]
+    parts, _ = sem.find_particles(img)
+    assert len(parts) == 4
+    ring = canvas()
+    cv2.circle(ring, (300, 300), 80, 160, -1)
+    cv2.circle(ring, (300, 300), 25, 40, -1)  # 둥근 구멍(기공)은 메움
+    assert sem.foreground(ring)[300, 300]

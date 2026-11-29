@@ -56,3 +56,5 @@ def test_batch(qtbot, tmp_path, monkeypatch):
     assert len(store.sem_saved()) == 1 and not tab.photos  # 화면 목록에는 올리지 않음
     store.close()
     assert "저장 0 · 이미 있음 1" in run()
+    monkeypatch.setattr(sem, "ANALYSIS_VERSION", "sem-next")
+    assert "저장 1 · 이미 있음 0" in run()  # 옛 해석 버전은 다시 잼

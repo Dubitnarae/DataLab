@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from scipy import ndimage as ndi
 
-ANALYSIS_VERSION = "sem-2"
+ANALYSIS_VERSION = "sem-3"
 
 DEFAULTS = {
     "size_basis": "ecd",        # D1: ecd(원 등가 지름) | mean_ab((a+b)/2) | a | b
@@ -113,7 +113,10 @@ def read_scale(gray: np.ndarray) -> dict:
         # 단위는 µ 가 자주 깨져 읽혀(%, i 등) nm·mm 가 아니면 µm. 눈금 숫자는 1·2·5 계열만 받아 오독을 거름
         m = re.search(r"(?<![\d.])([125]0*|0\.\d*[125])\s*(nm|mm|[^\d\s]{0,2}m)", texts[-1])
         if m:
-            out["bar_um"] = float(m.group(1)) * {"nm": 0.001, "mm": 1000}.get(m.group(2), 1)
+            unit = m.group(2)
+            if unit == "mm" and float(m.group(1)) > 5:  # SEM 눈금에 10mm 이상은 없음 — µ 를 m 으로 읽은 것
+                unit = "µm"
+            out["bar_um"] = float(m.group(1)) * {"nm": 0.001, "mm": 1000}.get(unit, 1)
             out["um_per_px"] = out["bar_um"] / best
             break
     um_text = texts[-1] if texts else ""
@@ -131,8 +134,24 @@ def read_scale(gray: np.ndarray) -> dict:
 def foreground(gray: np.ndarray) -> np.ndarray:
     """밝은 입자 / 어두운 배경 → Otsu, 입자 안 어두운 무늬는 구멍 메우기."""
     _, fg = cv2.threshold(cv2.GaussianBlur(gray, (5, 5), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    return ndi.binary_fill_holes(fg > 0)
+    fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8)) > 0
+    filled = ndi.binary_fill_holes(fg)
+    holes, n = ndi.label(filled & ~fg)
+    if not n or fg.all():
+        return filled
+    # 붙은 입자들이 둘러싼 진짜 빈틈은 메우지 않음: 배경만큼 어둡고 오목한 구멍(기공·무늬는 둥글거나 밝음)
+    bg_level = float(gray[~filled].mean()) if not filled.all() else 0.0
+    dark = bg_level + 0.25 * (float(gray[fg].mean()) - bg_level)
+    for k, sl in enumerate(ndi.find_objects(holes), 1):
+        m = holes[sl] == k
+        area = int(m.sum())
+        if area < 50 or float(np.median(gray[sl][m])) > dark:
+            continue
+        cnt, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        c = max(cnt, key=cv2.contourArea)
+        if cv2.contourArea(c) < 0.8 * cv2.contourArea(cv2.convexHull(c)):
+            filled[sl][m] = False
+    return filled
 
 
 def has_background(gray: np.ndarray, fg: np.ndarray) -> bool:
@@ -176,6 +195,30 @@ def _seeds(gray: np.ndarray, fg: np.ndarray, dist: np.ndarray, min_r: int) -> li
             continue
         keep.append((x, y, r))
     return keep
+
+
+def _extra_seeds(dist: np.ndarray, comp: np.ndarray, seeds: list, min_r: int = 6) -> list:
+    """원 검출이 놓친 입자의 씨앗: 기존 원 밖의 거리 지도 최대점 중, 이웃 씨앗과의 사이가 잘록한 것.
+
+    잘록함(중심을 잇는 선의 최소 거리값 < 0.8 r)을 보므로 길쭉한 입자 하나를 둘로 자르지 않는다.
+    """
+    work = dist.astype(np.float32).copy()
+    for x, y, r in seeds:
+        cv2.circle(work, (int(round(x)), int(round(y))), int(round(r)), 0, -1)
+    out = list(seeds)
+    while True:
+        _, v, _, (x, y) = cv2.minMaxLoc(work)
+        if v < min_r:
+            return out[len(seeds):]
+        cv2.circle(work, (x, y), int(round(v)), 0, -1)
+        same = [s for s in out if comp[int(round(s[1])), int(round(s[0]))] == comp[y, x]]
+        if not same:
+            continue  # 씨앗 없는 덩어리는 find_particles 가 통째로 다룸
+        sx, sy, _ = min(same, key=lambda s: np.hypot(x - s[0], y - s[1]) - s[2])
+        n = int(np.hypot(x - sx, y - sy)) + 2
+        line = dist[np.linspace(sy, y, n).round().astype(int), np.linspace(sx, x, n).round().astype(int)]
+        if line.min() < 0.8 * v:
+            out.append((float(x), float(y), float(v)))
 
 
 def feret(points: np.ndarray) -> tuple[float, float, float]:
@@ -435,6 +478,7 @@ def find_particles(gray: np.ndarray, y0: int | None = None, min_r: int = 3,
     dist = cv2.distanceTransform(fg.astype(np.uint8), cv2.DIST_L2, 5)
     seeds = _seeds(g, fg, dist, min_r)
     comp, _ = ndi.label(fg)
+    seeds += _extra_seeds(dist, comp, seeds)
     by_comp: dict[int, list[int]] = {}
     for k, (x, y, r) in enumerate(seeds):
         c = int(comp[int(round(y)), int(round(x))])
