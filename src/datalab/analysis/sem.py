@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from scipy import ndimage as ndi
 
-ANALYSIS_VERSION = "sem-3"
+ANALYSIS_VERSION = "sem-4"
 
 DEFAULTS = {
     "size_basis": "ecd",        # D1: ecd(원 등가 지름) | mean_ab((a+b)/2) | a | b
@@ -221,6 +221,29 @@ def _extra_seeds(dist: np.ndarray, comp: np.ndarray, seeds: list, min_r: int = 6
             out.append((float(x), float(y), float(v)))
 
 
+def _drop_fragments(lab: np.ndarray) -> None:
+    """한 입자가 떨어진 조각 여러 개면 가장 큰 것만 남기고, 나머지는 테두리를 가장 많이 맞댄 입자에(없으면 버림)."""
+    H, W = lab.shape
+    for k, sl in enumerate(ndi.find_objects(lab), 1):
+        if sl is None:
+            continue
+        bits, n = ndi.label(lab[sl] == k, structure=np.ones((3, 3)))
+        if n < 2:
+            continue
+        main = int(np.bincount(bits.ravel())[1:].argmax()) + 1
+        y1, x1 = max(0, sl[0].start - 1), max(0, sl[1].start - 1)
+        view = lab[y1:min(H, sl[0].stop + 1), x1:min(W, sl[1].stop + 1)]
+        for j in range(1, n + 1):
+            if j == main:
+                continue
+            ys, xs = np.nonzero(bits == j)
+            piece = np.zeros(view.shape, bool)
+            piece[ys + sl[0].start - y1, xs + sl[1].start - x1] = True
+            around = view[ndi.binary_dilation(piece) & ~piece]
+            around = around[(around != 0) & (around != k)]
+            view[piece] = np.bincount(around).argmax() if len(around) else 0
+
+
 def feret(points: np.ndarray) -> tuple[float, float, float]:
     """볼록 껍질 점들로 최대 Feret a, 최소 Feret b(가장 좁은 캘리퍼 폭 — 껍질 변 방향 중 하나), a 방향(도)."""
     hull = cv2.convexHull(points.reshape(-1, 1, 2).astype(np.float32)).reshape(-1, 2).astype(float)
@@ -277,6 +300,9 @@ def _split_protrusions(lab: np.ndarray, satellite_ratio: float) -> dict[int, int
             fa, fb, _ = feret(np.stack([xs, ys], 1))
             ring = ndi.binary_dilation(piece) & ~piece & ~body
             if fa / fb > 2 or bg[ring].sum() < 0.3 * max(ring.sum(), 1):
+                # 위성이 아닌 가는 조각이 다른 입자에 닿으면 가려진 입자의 자투리 → 어느 입자에도 넣지 않음
+                if dist[piece].max() >= 2 and ((L[ring] != 0) & (L[ring] != k + 1)).sum() >= 0.1 * ring.sum():
+                    lab[ys + y1 - P, xs + x1 - P] = 0
                 continue
             lab[ys + y1 - P, xs + x1 - P] = nxt
             out[nxt] = k + 1
@@ -503,7 +529,9 @@ def find_particles(gray: np.ndarray, y0: int | None = None, min_r: int = 3,
         cost = np.hypot(xs[:, None] - S[:, 0], ys[:, None] - S[:, 1]) - S[:, 2]
         lab[ys, xs] = np.array(ks)[cost.argmin(1)] + 1
 
+    _drop_fragments(lab)
     sat_parent = _split_protrusions(lab, satellite_ratio)
+    _drop_fragments(lab)  # 자투리를 뺀 뒤 끊긴 조각
     parts, objs = [], ndi.find_objects(lab)
     for k, sl in enumerate(objs):
         if sl is None:

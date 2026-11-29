@@ -209,3 +209,14 @@ def test_touching_cluster_keeps_gap_and_neighbours():
     cv2.circle(ring, (300, 300), 80, 160, -1)
     cv2.circle(ring, (300, 300), 25, 40, -1)  # 둥근 구멍(기공)은 메움
     assert sem.foreground(ring)[300, 300]
+
+
+def test_drop_fragments():
+    lab = np.zeros((40, 60), np.int32)
+    lab[5:20, 5:20] = 1
+    lab[5:20, 30:45] = 2
+    lab[8:12, 45:48] = 1  # 2번에 붙은 1번의 조각
+    lab[30:33, 5:8] = 1   # 혼자 떨어진 조각
+    sem._drop_fragments(lab)
+    assert (lab[8:12, 45:48] == 2).all() and (lab[30:33, 5:8] == 0).all()
+    assert (lab[5:20, 5:20] == 1).all()
