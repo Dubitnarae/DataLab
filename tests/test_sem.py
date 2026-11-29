@@ -176,3 +176,21 @@ def test_real_photos_against_reference():
         med = sem._wmedian(np.array(pool[k][0]), np.array(pool[k][1]))
         assert med == pytest.approx(ref, rel=0.05), k  # 엔진이 바뀌면 알림
         assert med == pytest.approx(psa, rel=0.35), k  # PSA 와 크게 어긋나지 않음
+
+
+def test_manual_edits():
+    parts = []
+    square = [(10, 10), (50, 10), (50, 50), (10, 50)]
+    big = sem.add_particle(parts, square, (200, 200))
+    assert 44 <= big["ecd"] <= 48 and big["id"] == 0
+    a = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    ring = np.stack([100 + 30 * np.cos(a), 100 + 30 * np.sin(a)], 1)
+    assert abs(sem.add_particle(parts, ring, (200, 200), ellipse=True)["ecd"] - 60) < 2
+    assert sem.add_particle(parts, [(1, 1), (2, 2)], (200, 200)) is None
+    assert sem.add_particle(parts, [(i, i) for i in range(6)], (200, 200), ellipse=True) is None
+    sem.add_particle(parts, [(55, 10), (65, 10), (65, 20), (55, 20)], (200, 200))
+    assert sem.toggle_satellite(parts, 2) and parts[2]["satellite_of"] == 0 and parts[0]["satellites"] == 1
+    sem.delete_particle(parts, 1)
+    assert [p["id"] for p in parts] == [0, 1] and parts[1]["satellite_of"] == 0
+    sem.delete_particle(parts, 0)
+    assert parts[0]["satellite_of"] is None and not sem.toggle_satellite(parts, 0)

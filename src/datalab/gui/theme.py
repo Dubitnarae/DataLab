@@ -153,6 +153,7 @@ QToolBar {{ background: white; border: none; spacing: 2px; }}  /* transparent �
 QToolButton {{ background: transparent; border: none; border-radius: 8px; padding: 5px; }}
 QToolButton:hover {{ background: {GREY_100}; }}
 QToolButton:checked {{ background: {BLUE_50}; }}
+QPushButton:checked {{ background: {BLUE_50}; color: {BLUE}; }}
 
 /* 진행 창·메시지 */
 QProgressBar {{ background: {GREY_100}; border: none; border-radius: 4px; height: 8px; text-align: center; }}

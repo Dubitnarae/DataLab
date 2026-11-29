@@ -259,6 +259,76 @@ def _measure(m: np.ndarray, sl: tuple, label: int, W: int, H: int) -> dict:
     }
 
 
+# ---------------------------------------------------------------- 손으로 고치기(SEM_SPEC 9절)
+# 목록의 순서가 곧 id. satellite_of 는 id 를 가리키므로 고친 뒤에는 _recount 로 맞춘다.
+
+def _recount(parts: list[dict]) -> None:
+    for i, p in enumerate(parts):
+        p["id"], p["satellites"] = i, 0
+    for p in parts:
+        if p["satellite_of"] is not None:
+            parts[p["satellite_of"]]["satellites"] += 1
+
+
+def add_particle(parts: list[dict], points, shape: tuple[int, int], ellipse: bool = False) -> dict | None:
+    """테두리를 따라 찍은 점(x, y)으로 입자 하나를 끝에 더한다. shape 은 재는 영역(띠 제외)의 (높이, 너비).
+
+    ellipse: 점이 5개 이상이면 타원으로 맞춤(둥근 분말 — 점을 이은 다각형은 면적이 작게 나옴).
+    점이 3개 미만이거나 면적이 12픽셀 미만이면 None.
+    """
+    if len(points) < 3:
+        return None
+    H, W = shape
+    pts = np.array(points, np.float32)
+    m = np.zeros((H, W), np.uint8)
+    if ellipse and len(pts) >= 5:
+        box = cv2.fitEllipse(pts)
+        if not np.isfinite([*box[0], *box[1]]).all() or max(box[1]) > 2 * max(H, W):
+            return None  # 점이 거의 한 줄이면 타원이 발산함
+        cv2.ellipse(m, box, 1, -1)
+    else:
+        cv2.fillPoly(m, [pts.round().astype(np.int32)], 1)
+    ys, xs = np.nonzero(m)
+    if len(xs) < 12:
+        return None
+    sl = (slice(int(ys.min()), int(ys.max()) + 1), slice(int(xs.min()), int(xs.max()) + 1))
+    p = _measure(m[sl] > 0, sl, 0, W, H)
+    p.update(satellite_of=None, satellites=0, contact=0.0, overlap=False)
+    parts.append(p)
+    _recount(parts)
+    return p
+
+
+def delete_particle(parts: list[dict], i: int) -> dict:
+    """i번 입자를 뺀다. 거기 붙어 있던 위성은 보통 입자가 된다."""
+    gone = parts.pop(i)
+    for p in parts:
+        s = p["satellite_of"]
+        if s is not None:
+            p["satellite_of"] = None if s == i else s - (s > i)
+    _recount(parts)
+    return gone
+
+
+def toggle_satellite(parts: list[dict], i: int) -> bool:
+    """위성이면 풀고, 아니면 테두리가 가장 가까운 다른 입자의 위성으로. 붙일 입자가 없으면 False."""
+    p = parts[i]
+    if p["satellite_of"] is not None:
+        p["satellite_of"] = None
+    else:
+        others = [j for j, q in enumerate(parts) if j != i and q["satellite_of"] is None]
+        if not others:
+            return False
+        big = min(others, key=lambda j: np.hypot(parts[j]["cx"] - p["cx"], parts[j]["cy"] - p["cy"])
+                  - parts[j]["ecd"] / 2)
+        for q in parts:
+            if q["satellite_of"] == i:
+                q["satellite_of"] = big
+        p["satellite_of"], p["overlap"] = big, False
+    _recount(parts)
+    return True
+
+
 def _disk(d: int) -> np.ndarray:
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))
 

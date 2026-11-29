@@ -1,7 +1,10 @@
-"""SEM 탭: 합성 사진을 열어 재고, 표·기준 변경·종류 변경·지우기를 확인."""
+"""SEM 탭: 합성 사진을 열어 재고, 표·기준 변경·손 수정·종류 변경·지우기를 확인."""
+
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
+from PySide6.QtWidgets import QInputDialog
 
 from datalab.analysis import sem
 
@@ -42,6 +45,34 @@ def test_sem_tab(qtbot, tmp_path, monkeypatch):
     tab.dist.setValue(2.5)
     assert {tab.particle_table.item(r, 6).text() for r in range(2)} == {"정상"}
     assert load_settings() == {"size_basis": "ecd", "sphericity": "b/a", "distorted_ab": 2.5}
+    # 손으로 고치기: 추가 → 위성 → 겹침 → 눈금 → 삭제
+    tab.add_b.click()
+    for x, y, button in ((100, 100, 1), (140, 100, 1), (140, 140, 1), (100, 140, 1), (0, 0, 3)):
+        tab._clicked(SimpleNamespace(inaxes=True, xdata=x, ydata=y, button=button, dblclick=False))
+    assert tab.particle_table.rowCount() == 3 and tab._mode == "" and "수정됨" in tab.list.item(0).text()
+    tab.toggle_satellite()
+    assert tab.summary_rows()[0][4] == 2 and tab.particle_table.item(2, 6).text() == "위성"
+    tab.particle_table.selectRow(2)
+    tab.toggle_satellite()
+    tab.particle_table.selectRow(2)
+    tab.toggle_overlap()
+    assert tab.particle_table.item(2, 6).text() == "겹침"
+    monkeypatch.setattr(QInputDialog, "getDouble", lambda *a, **k: (50.0, True))
+    tab.scale_b.click()
+    for x in (100, 200):
+        tab._clicked(SimpleNamespace(inaxes=True, xdata=x, ydata=500, button=1, dblclick=False))
+    assert tab.photos[0]["result"]["scale"]["um_per_px"] == 0.5
+    assert tab.particle_table.horizontalHeaderItem(1).text().endswith("(µm)")
+    tab.set_kind("성형체 단면")  # 방식을 바꿨다 되돌려도 손으로 고친 것이 남음
+    qtbot.waitUntil(lambda: tab.photos[0]["result"] is not None and tab._worker is None, timeout=30000)
+    assert tab.photos[0]["result"]["scale"]["um_per_px"] == 0.5
+    tab.set_kind("분말 겉모습")
+    assert tab.particle_table.rowCount() == 3
+    tab.particle_table.selectRow(2)
+    w.remove_selected()  # 목록에 초점이 없고 입자를 골랐으면 입자만
+    assert tab.particle_table.rowCount() == 2 and len(tab.photos) == 1
+    w.remove_selected()  # 고친 사진은 실수로 안 지워짐
+    assert len(tab.photos) == 1
     tab.set_kind("성형체 단면")  # 재는 방식이 바뀌면 다시 잼
     qtbot.waitUntil(lambda: tab.photos[0]["result"] is not None and tab._worker is None, timeout=30000)
     assert tab.photos[0]["result"]["face_pct"] is not None
@@ -52,6 +83,7 @@ def test_sem_tab(qtbot, tmp_path, monkeypatch):
     g.write_bytes(f.read_bytes())
     w.open_paths([str(g)])
     tab.list.selectAll()
+    tab.particle_table.clearSelection()
     tab.set_kind("벌크 단면")
     assert [p["kind"] for p in tab.photos] == ["벌크 단면"] * 2
     w.remove_selected()

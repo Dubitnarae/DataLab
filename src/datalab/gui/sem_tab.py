@@ -16,7 +16,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-                               QListWidget, QPushButton, QSplitter, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
+                               QHBoxLayout, QInputDialog, QListWidget, QPushButton, QSplitter, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from datalab import updater
 from datalab.analysis import sem
@@ -68,6 +68,10 @@ class SemTab(QWidget):
         self._worker: _Measure | None = None
         self._stopping = False
         self._mark = None
+        self._mode = ""  # 사진을 눌러 고치는 중: "add"(입자 추가) | "scale"(눈금 입력)
+        self._points: list[tuple[float, float]] = []
+        self._pick_line = None
+        self._shape = (0, 0)  # 보고 있는 사진의 (높이, 너비)
         opts = {**sem.DEFAULTS, **load_settings()}
 
         open_b = theme.primary(QPushButton("사진 열기..."))
@@ -127,6 +131,27 @@ class SemTab(QWidget):
         tv = QVBoxLayout(top)
         self.toolbar = theme.ToolBar(self.canvas, top)
         tv.addWidget(self.toolbar)
+        bar = QHBoxLayout()
+        self.add_b = QPushButton("입자 추가")
+        self.add_b.setToolTip("테두리를 따라 3점 이상 누르고 오른쪽 클릭(또는 두 번 누르기)으로 마칩니다. "
+                              "분말은 5점 이상이면 타원으로 맞춥니다. 다시 누르면 취소.")
+        self.del_b = QPushButton("입자 삭제")
+        self.del_b.setToolTip("고른 입자를 뺍니다(Delete 키).")
+        self.overlap_b = QPushButton("겹침 바꾸기")
+        self.sat_b = QPushButton("위성 바꾸기")
+        self.sat_b.setToolTip("위성이면 풀고, 아니면 가장 가까운 입자의 위성으로 표시합니다.")
+        self.scale_b = QPushButton("눈금 직접 입력")
+        self.scale_b.setToolTip("눈금 막대의 양끝을 한 번씩 누른 뒤 길이(µm)를 넣습니다.")
+        for b, mode in ((self.add_b, "add"), (self.scale_b, "scale")):
+            b.setCheckable(True)
+            b.clicked.connect(lambda on, m=mode: self.set_mode(m if on else ""))
+        self.del_b.clicked.connect(lambda _: self.delete_particle())
+        self.overlap_b.clicked.connect(lambda _: self.toggle_overlap())
+        self.sat_b.clicked.connect(lambda _: self.toggle_satellite())
+        for b in (self.add_b, self.del_b, self.overlap_b, self.sat_b, self.scale_b):
+            bar.addWidget(b)
+        bar.addStretch(1)
+        tv.addLayout(bar)
         tv.addWidget(self.canvas, 1)
         theme.card(top, 12)
 
@@ -205,6 +230,15 @@ class SemTab(QWidget):
         return rows or ([self.list.currentRow()] if self.list.currentRow() >= 0 else [])
 
     def remove_selected(self):
+        # Delete 키: 목록이 아닌 곳에서 입자를 골랐으면 그 입자만. 손으로 고친 사진은 목록에서만 지움
+        if not self.list.hasFocus():
+            if self._selected_particle() is not None:
+                self.delete_particle()
+                return
+            p = self.current()
+            if p and p["result"] and p["result"].get("edited"):
+                self.mw.status.setText("손으로 고친 사진은 왼쪽 목록에서 고르고 Delete 를 눌러야 지워집니다.")
+                return
         rows = self._selected_rows()
         self.list.blockSignals(True)
         for i in reversed(rows):
@@ -219,7 +253,11 @@ class SemTab(QWidget):
             p = self.photos[i]
             p["kind"] = kind
             if kind in sem.MEASURED_KINDS and p["result"] and not self._fits(p, p["result"]):
-                p["result"] = None  # 재는 방식이 바뀜 → 다시
+                # 재는 방식이 바뀜 → 다시. 손으로 고친 것이 남도록 앞 결과는 넣어 둠
+                p.setdefault("stash", {})[p["result"].get("face_pct") is not None] = p["result"]
+                p["result"] = None
+            if kind in sem.MEASURED_KINDS and p["result"] is None:
+                p["result"] = p.get("stash", {}).get(kind == sem.COMPACT)
             p["error"] = ""
             self._label(i)
         self.show_photo()
@@ -241,7 +279,8 @@ class SemTab(QWidget):
             state = "대기"
         else:
             n = sem.summarize(p["result"]["particles"], None)["n"]
-            state = f"{n}개" + ("" if p["result"]["scale"]["um_per_px"] else " · 눈금 못 읽음")
+            state = (f"{n}개" + ("" if p["result"]["scale"]["um_per_px"] else " · 눈금 못 읽음")
+                     + (" · 수정됨" if p["result"].get("edited") else ""))
         item = self.list.item(i)
         item.setText(f"{p['path'].name}  —  {state}")
         item.setToolTip(p["error"] or str(p["path"]))
@@ -266,6 +305,8 @@ class SemTab(QWidget):
         if result and photo["kind"] in sem.MEASURED_KINDS and not self._fits(photo, result):
             return  # 재는 동안 종류를 바꿈 → 버리고 다시
         photo["result"], photo["error"] = result, error
+        if result and photo.get("um_manual"):
+            result["scale"]["um_per_px"], result["edited"] = photo["um_manual"], True
         i = next((i for i, p in enumerate(self.photos) if p is photo), None)
         if i is None:  # 재는 동안 지운 사진
             return
@@ -295,6 +336,128 @@ class SemTab(QWidget):
         self.show_photo(keep_view=True)
         self._fill_summary()
 
+    # ------------------------------------------------------------ 손으로 고치기
+    def set_mode(self, mode: str):
+        """사진 누르기의 뜻을 바꿈. 빈 글이면 입자 고르기."""
+        p = self.current()
+        if mode and not (p and p["result"] and p["kind"] in sem.MEASURED_KINDS):
+            mode = ""
+            self.mw.status.setText("다 잰 사진에서만 고칠 수 있습니다.")
+        self._mode, self._points = mode, []
+        self.add_b.setChecked(mode == "add")
+        self.scale_b.setChecked(mode == "scale")
+        if mode:
+            self.mw.status.setText(("입자 테두리를 따라 누르고 오른쪽 클릭으로 마치세요." if mode == "add"
+                                    else "눈금 막대의 왼쪽 끝과 오른쪽 끝을 누르세요.")
+                                   + " 확대·이동 도구가 켜져 있으면 꺼야 점이 찍힙니다.")
+        self._draw_points()
+
+    def _draw_points(self):
+        if self._pick_line is not None:
+            self._pick_line.remove()
+            self._pick_line = None
+        if self._points and self.fig.axes:
+            x, y = zip(*self._points)
+            self._pick_line = self.fig.axes[0].plot(x, y, "o-", color="#00E676", markersize=4, linewidth=1,
+                                                    scalex=False, scaley=False)[0]
+        self.canvas.draw_idle()
+
+    def _pick(self, e):
+        finish = self._mode == "add" and (e.button == 3 or e.dblclick)
+        if not finish:
+            if e.button != 1:
+                return
+            self._points.append((float(e.xdata), float(e.ydata)))
+            self._draw_points()
+            if self._mode == "scale" and len(self._points) == 2:
+                self._ask_scale()
+            return
+        p = self.current()
+        r = p["result"]
+        shape = self._measured_shape(r)
+        new = sem.add_particle(r["particles"], self._points, shape, ellipse=p["kind"] != sem.COMPACT)
+        if new is None:
+            self.mw.status.setText("점을 3개 이상, 면적이 있게 찍어야 합니다.")
+            return
+        self._add_face_area(r, new["area"])
+        self.set_mode("")
+        self._edited()
+        self.particle_table.selectRow(new["id"])
+
+    def _measured_shape(self, r: dict) -> tuple[int, int]:
+        """정보 띠를 뺀 (높이, 너비)."""
+        return r["scale"]["y0"] or self._shape[0], self._shape[1]
+
+    def _add_face_area(self, r: dict, area: int):
+        if r.get("face_pct") is not None:
+            h, w = self._measured_shape(r)
+            r["face_pct"] = min(100.0, max(0.0, r["face_pct"] + 100.0 * area / (h * w)))
+
+    def _ask_scale(self):
+        (x1, y1), (x2, y2) = self._points
+        px = float(np.hypot(x2 - x1, y2 - y1))
+        p = self.current()
+        self.set_mode("")
+        if px < 5:
+            self.mw.status.setText("두 점이 너무 가깝습니다. 막대 양끝을 눌러 주세요.")
+            return
+        um, ok = QInputDialog.getDouble(self, "눈금 직접 입력", f"누른 두 점({px:.0f}픽셀)의 길이 (µm)",
+                                        p["result"]["scale"].get("bar_um") or 50.0, 0.001, 100000.0, 3)
+        if not ok:
+            return
+        p["um_manual"] = um / px
+        for r in (p["result"], *p.get("stash", {}).values()):
+            r["scale"]["um_per_px"], r["edited"] = um / px, True
+        self._edited()
+
+    def _selected_particle(self) -> int | None:
+        rows = self.particle_table.selectionModel().selectedRows()
+        return rows[0].row() if rows and rows[0].row() < len(self.particles()) else None
+
+    def _target(self) -> int | None:
+        i = self._selected_particle()
+        if i is None:
+            self.mw.status.setText("사진이나 표에서 입자를 먼저 고르세요.")
+        return i
+
+    def delete_particle(self):
+        i = self._target()
+        if i is None:
+            return
+        r = self.current()["result"]
+        gone = sem.delete_particle(r["particles"], i)
+        self._add_face_area(r, -gone["area"])
+        self._edited()
+
+    def toggle_overlap(self):
+        def change(parts, i):
+            if parts[i]["satellite_of"] is not None:
+                return False
+            parts[i]["overlap"] = not parts[i]["overlap"]
+            return True
+        self._toggle(change, "위성은 겹침으로 바꿀 수 없습니다.")
+
+    def toggle_satellite(self):
+        self._toggle(sem.toggle_satellite, "위성을 붙일 다른 입자가 없습니다.")
+
+    def _toggle(self, change, refused: str):
+        i = self._target()
+        if i is None:
+            return
+        if self.current()["kind"] == sem.COMPACT:
+            self.mw.status.setText("성형체 단면에는 겹침·위성이 없습니다.")
+        elif not change(self.particles(), i):
+            self.mw.status.setText(refused)
+        else:
+            self._edited()
+            self.particle_table.selectRow(i)
+
+    def _edited(self):
+        self.current()["result"]["edited"] = True
+        self._label(self.list.currentRow())
+        self.show_photo(keep_view=True)
+        self._fill_summary()
+
     # ------------------------------------------------------------ 표시
     def particles(self) -> list[dict]:
         p = self.current()
@@ -306,13 +469,17 @@ class SemTab(QWidget):
         p = self.current()
         view = (self.fig.axes[0].get_xlim(), self.fig.axes[0].get_ylim()) if keep_view and self.fig.axes else None
         self.fig.clear()
-        self._mark = None
+        self._mark = self._pick_line = None
+        if not keep_view:
+            self.set_mode("")  # 다른 사진·종류로 바뀜
         if p:
             self.kind.setCurrentText(p["kind"])
             ax = self.fig.add_subplot()
             ax.set_axis_off()
             try:
-                ax.imshow(sem.load_gray(p["path"]), cmap="gray", vmin=0, vmax=255)
+                gray = sem.load_gray(p["path"])
+                self._shape = gray.shape
+                ax.imshow(gray, cmap="gray", vmin=0, vmax=255)
             except (OSError, ValueError) as e:
                 ax.text(0.5, 0.5, str(e), ha="center", transform=ax.transAxes)
             parts = self.particles()
@@ -330,7 +497,7 @@ class SemTab(QWidget):
                 ax.set_ylim(view[1])
         if not view:
             self.toolbar.update()  # 앞 사진의 확대 기록 버림
-        self.canvas.draw_idle()
+        self._draw_points()
         self._fill_particles()
 
     def _fill_particles(self):
@@ -353,7 +520,7 @@ class SemTab(QWidget):
         o, rows = self.opts(), []
         for p in self.photos:
             r = p["result"]
-            row = [p["path"].name, p["kind"]]
+            row = [p["path"].name, p["kind"] + (" · 수정됨" if r and r.get("edited") else "")]
             if not r or p["kind"] not in sem.MEASURED_KINDS:
                 rows.append(row + ["실패" if p["error"] else ""] + [""] * 9)
                 continue
@@ -383,6 +550,9 @@ class SemTab(QWidget):
 
     def _clicked(self, e):
         if e.inaxes is None or self.toolbar.mode:  # 확대·이동 중에는 고르지 않음
+            return
+        if self._mode:
+            self._pick(e)
             return
         parts = self.particles()
         hits = [i for i, q in enumerate(parts)
