@@ -75,7 +75,7 @@ def read_scale(gray: np.ndarray) -> dict:
     y0 = int(h * STRIP_FRAC)
     strip = gray[y0:]
     best, bx, by = 0, 0, 0
-    for yy, row in enumerate(strip > 200):
+    for yy, row in enumerate(strip > 220):
         d = np.diff(np.concatenate([[0], row.astype(np.int8), [0]]))
         s, e = np.where(d == 1)[0], np.where(d == -1)[0]
         if len(s):
@@ -86,17 +86,35 @@ def read_scale(gray: np.ndarray) -> dict:
     if best <= 20:
         return out
 
-    def crop(x1, x2):
-        return strip[max(0, by - 30):by + 30, max(0, x1):max(0, x2)]
-    t1, t2 = _read_text(crop(bx - 170, bx - 5)), _read_text(crop(bx - 330, bx - 150))
-    out["text"] = f"{t1} / {t2}"
-    um = re.search(r"(\d+(?:\.\d+)?)\s*([μµuU]?m)", t1)
-    mag = re.search(r"[xX×]\s*([\d,]+)", t2)
-    if um:
-        out["bar_um"] = float(um.group(1)) * (1000 if um.group(2) in ("mm",) else 1)
-        out["um_per_px"] = out["bar_um"] / best
-    if mag:
-        out["mag"] = int(mag.group(1).replace(",", ""))
+    def candidates(near, far):
+        # 띠 뒤가 밝은 조직이어도 읽히게: 글자 줄만 좁게 잘라 흰 글자만 남김(여백 두 가지), 끝으로 넓게 원본 그대로
+        tight = strip[max(0, by - 8):by + 28, max(0, bx + near[0]):max(0, bx + near[1])]
+        if tight.size:
+            ink = cv2.GaussianBlur(np.where(tight > 225, 0, 255).astype(np.uint8), (3, 3), 0)
+            for pad in (30, 4):
+                yield cv2.copyMakeBorder(ink, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255)
+        wide = strip[max(0, by - 30):by + 30, max(0, bx + far[0]):max(0, bx + far[1])]
+        if wide.size:
+            yield wide
+
+    texts = []
+    for img in candidates((-150, -10), (-170, -5)):
+        texts.append(_read_text(img))
+        # 단위는 µ 가 자주 깨져 읽혀(%, i 등) nm·mm 가 아니면 µm. 눈금 숫자는 1·2·5 계열만 받아 오독을 거름
+        m = re.search(r"(?<![\d.])([125]0*|0\.\d*[125])\s*(nm|mm|[^\d\s]{0,2}m)", texts[-1])
+        if m:
+            out["bar_um"] = float(m.group(1)) * {"nm": 0.001, "mm": 1000}.get(m.group(2), 1)
+            out["um_per_px"] = out["bar_um"] / best
+            break
+    um_text = texts[-1] if texts else ""
+    texts = []
+    for img in candidates((-310, -175), (-330, -150)):
+        texts.append(_read_text(img))
+        m = re.search(r"[xX×]\s*(\d{1,3}(?:[,.]?\d{3})*|\d+)", texts[-1])
+        if m:
+            out["mag"] = int(re.sub(r"\D", "", m.group(1)))
+            break
+    out["text"] = f"{um_text} / {texts[-1] if texts else ''}"
     return out
 
 

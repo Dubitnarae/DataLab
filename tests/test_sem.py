@@ -33,6 +33,20 @@ def test_feret_rectangle():
     assert b == pytest.approx(10, abs=0.01)
 
 
+@pytest.mark.parametrize("texts, um", [
+    (["100μm-"], 100), (["50%m"], 50), (["5um"], 5), (["500 nm"], 0.5),
+    (["101 um", "10μm"], 10),  # µ 를 1 로 읽은 값은 버리고 다음 시도
+    (["wng", "", ""], None),
+])
+def test_scale_text(monkeypatch, texts, um):
+    img = canvas(960, 1280)
+    img[940:948, 880:980] = 255  # 눈금 막대 100 픽셀
+    seq = iter(texts)
+    monkeypatch.setattr(sem, "_read_text", lambda crop: next(seq, ""))
+    sc = sem.read_scale(img)
+    assert sc["bar_px"] == 100 and sc["bar_um"] == um
+
+
 def test_circles_and_ellipse():
     img = canvas()
     blob(img, (150, 150), (50, 50))
