@@ -64,6 +64,13 @@ class _Measure(QThread):
             self.done.emit(self.photo, None, str(e) or type(e).__name__)
 
 
+def source_of(p: dict) -> str | None:
+    """원본 사진 경로(NAS 등). DB 사본(originals)을 연 것이면 저장해 둔 경로를 그대로."""
+    path = Path(p["path"])
+    copy = path.parent.name == "originals" and len(path.stem) == 64
+    return p.get("source") if copy else str(path.absolute())
+
+
 def save_photo(store, p: dict, sample: str, o: dict):
     r = p["result"]
     um = r["scale"]["um_per_px"]
@@ -80,7 +87,8 @@ def save_photo(store, p: dict, sample: str, o: dict):
                "잘린 면 면적": (r.get("face_pct"), "%"),
                "손 수정": ("예" if r.get("edited") else "아니오", "")}
     meta = {"kind": p["kind"], "scale": r["scale"], "face_pct": r.get("face_pct"),
-            "edited": bool(r.get("edited")), "um_manual": p.get("um_manual"), "particles": r["particles"]}
+            "edited": bool(r.get("edited")), "um_manual": p.get("um_manual"), "source_path": source_of(p),
+            "particles": r["particles"]}
     store.add_measurement(p["path"], "SEM", sample, results, sem.ANALYSIS_VERSION, meta=meta)
 
 
@@ -133,7 +141,9 @@ class _Batch(QThread):
                     rows.append([str(f), "재지 않는 종류", kind, "", "", "", ""])
                     continue
                 try:
-                    if store.up_to_date(db.sha256(f), sem.ANALYSIS_VERSION):  # 손으로 고쳐 둔 것을 덮지 않음
+                    digest = db.sha256(f)
+                    if store.up_to_date(digest, sem.ANALYSIS_VERSION):
+                        store.fill_source(digest, source_of({"path": f}))  # 손으로 고쳐 둔 것을 덮지 않음
                         count["이미 있음"] += 1
                         continue
                     sample = link.sample_name(f)
@@ -364,7 +374,7 @@ class SemTab(QWidget):
             if saved:
                 meta = saved[0]["meta"]
                 photo.update(result=sem.from_saved(meta), kind=meta["kind"], name=saved[0]["file_name"],
-                             um_manual=meta.get("um_manual"))
+                             um_manual=meta.get("um_manual"), source=meta.get("source_path"))
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as e:
             self.mw.status.setText(f"SEM 저장본을 못 읽어 다시 잽니다: {path.name} — {e}")
         return photo
@@ -554,7 +564,7 @@ class SemTab(QWidget):
                 state += f" · {self._find:g}µm 부근 {len(self._hits(p))}개"
         item = self.list.item(i)
         item.setText(f"{p['name']}  —  {state}")
-        item.setToolTip(p["error"] or str(p["path"]))
+        item.setToolTip(p["error"] or source_of(p) or str(p["path"]))
 
     # ------------------------------------------------------------ 측정
     def _start_next(self):

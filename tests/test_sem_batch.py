@@ -4,6 +4,7 @@ import csv
 
 import cv2
 import numpy as np
+from PySide6.QtWidgets import QInputDialog
 
 from datalab import db
 from datalab.analysis import link, sem
@@ -54,7 +55,17 @@ def test_batch(qtbot, tmp_path, monkeypatch):
     sample = store.samples()[0]
     assert (sample["name"], sample["lot"]) == ("E260812 (eml-1)", "E260812")
     assert len(store.sem_saved()) == 1 and not tab.photos  # 화면 목록에는 올리지 않음
-    store.close()
+    source = str(folder / "E260812_001.png")
+    saved = store.sem_saved()[0]
+    assert saved["meta"]["source_path"] == source
+    with store.con:  # v0.9.2 까지 저장한 것처럼 경로를 지움
+        store.con.execute("UPDATE measurements SET raw_meta_json = json_remove(raw_meta_json, '$.source_path')")
     assert "저장 0 · 이미 있음 1" in run()
+    assert store.sem_saved()[0]["meta"]["source_path"] == source
+    tab.add_paths([saved["path"]])  # DB 사본을 열어 다시 저장해도 원래 경로 유지
+    monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: (a[4], True))
+    assert tab.save_db() == 1 and store.sem_saved()[0]["meta"]["source_path"] == source
+    assert tab.list.item(0).toolTip() == source
+    store.close()
     monkeypatch.setattr(sem, "ANALYSIS_VERSION", "sem-next")
     assert "저장 1 · 이미 있음 0" in run()  # 옛 해석 버전은 다시 잼

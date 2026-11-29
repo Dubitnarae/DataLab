@@ -117,6 +117,19 @@ class Store:
         return self.con.execute("SELECT 1 FROM results WHERE measurement_id = ? AND analysis_version = ?",
                                 (row[0], analysis_version)).fetchone() is not None
 
+    def fill_source(self, digest: str, source: str):
+        """저장한 SEM 사진에 원본 경로가 없으면 채운다(다시 재지 않음)."""
+        row = self.con.execute("SELECT id, raw_meta_json FROM measurements WHERE file_sha256 = ? AND kind = 'SEM'",
+                               (digest,)).fetchone()
+        if row is None:
+            return
+        meta = json.loads(row[1] or "{}")
+        if not meta.get("source_path"):
+            meta["source_path"] = source
+            with self.con:
+                self.con.execute("UPDATE measurements SET raw_meta_json = ? WHERE id = ?",
+                                 (json.dumps(meta, ensure_ascii=False), row[0]))
+
     def sem_saved(self, digest: str | None = None) -> list[dict]:
         """저장한 SEM 사진: sha·sample·file_name·path(원본 사본)·meta. digest 를 주면 그 원본만."""
         rows = self.con.execute(
