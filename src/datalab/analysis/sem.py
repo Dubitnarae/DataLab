@@ -47,6 +47,7 @@ def guess_kind(path: str | Path) -> str:
     """파일 이름과 위 두 폴더 이름으로 종류를 추정(화면에서 바꿀 수 있음)."""
     p = Path(path)
     text = " ".join((p.stem, *p.parts[-3:-1])).lower()
+    text = re.sub(r"sem\s*[(\[_&/+-]\s*(eds|edx)\)?", "sem", text)  # 장비 이름 'SEM(EDS)' 폴더는 EDS 맵이 아님
     if re.search(r"(?<![a-z])(eds|edx|map|mapping)(?![a-z])", text):
         return "기타"
     if re.search(r"성형|압분|compact", text):

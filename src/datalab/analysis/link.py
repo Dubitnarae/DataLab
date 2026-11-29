@@ -80,6 +80,18 @@ def lot_stage(path: str | Path, sample: str = "") -> tuple[str, str]:
     return "", ""
 
 
+def sample_name(path: str | Path) -> str:
+    """일괄 처리의 시료 이름: 파일 이름에서 끝 번호를 뗀 것 + (폴더). 번호·배율뿐인 이름이면 폴더 이름.
+
+    한 폴더에 여러 시료가 섞여 있고, 같은 시료 이름이 다른 폴더에도 있어 둘 다 씀(DB 시료 이름은 하나씩).
+    """
+    p = Path(path)
+    head = re.sub(r"[\s_-]*(\(\d{1,3}\)|(?<![0-9A-Za-z])\d{1,3}|(?<=_)\d{1,3})$", "", p.stem).strip()
+    if not head or re.fullmatch(r"[xX×]?\d+", head):
+        return p.parent.name
+    return f"{head} ({p.parent.name})"
+
+
 def same_lot(a: str, b: str) -> bool:
     """날짜까지 같고, 둘 다 A·B 글자가 있으면 그것도 같아야 같은 로트."""
     return bool(a and b) and a[:7] == b[:7] and (len(a) == 7 or len(b) == 7 or a == b)
