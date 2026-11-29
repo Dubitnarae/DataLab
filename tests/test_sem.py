@@ -47,6 +47,30 @@ def test_scale_text(monkeypatch, texts, um):
     assert sc["bar_px"] == 100 and sc["bar_um"] == um
 
 
+def compact():
+    """거친 바탕 위 밝은 테두리의 고른 잘린 면(원 두 개) + 음영 있는 안 잘린 입자 하나."""
+    rng = np.random.default_rng(3)
+    img = np.clip(rng.normal(120, 35, (600, 800)), 0, 255).astype(np.uint8)
+    for c, r in (((200, 200), 80), ((520, 300), 50)):
+        cv2.circle(img, c, r + 4, 200, -1)
+        cv2.circle(img, c, r, 85, -1)
+    yy, xx = np.mgrid[:600, :800]
+    dist = np.hypot(xx - 250, yy - 450)
+    dome = dist < 70
+    img[dome] = np.clip(200 - 1.8 * dist[dome] + rng.normal(0, 12, dome.sum()), 0, 255)
+    return img
+
+
+def test_cut_faces():
+    parts, pct = sem.find_cut_faces(compact())
+    assert len(parts) == 2
+    big, small = sorted(parts, key=lambda p: -p["ecd"])
+    assert big["ecd"] == pytest.approx(160, rel=0.05)
+    assert small["ecd"] == pytest.approx(100, rel=0.06)
+    assert big["a"] / big["b"] < 1.08 and big["satellite_of"] is None
+    assert pct == pytest.approx(100 * (big["area"] + small["area"]) / 480000)
+
+
 def test_circles_and_ellipse():
     img = canvas()
     blob(img, (150, 150), (50, 50))

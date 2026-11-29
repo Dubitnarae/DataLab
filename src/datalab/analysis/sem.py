@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from scipy import ndimage as ndi
 
-ANALYSIS_VERSION = "sem-1"
+ANALYSIS_VERSION = "sem-2"
 
 DEFAULTS = {
     "size_basis": "ecd",        # D1: ecd(원 등가 지름) | mean_ab((a+b)/2) | a | b
@@ -28,10 +28,17 @@ DEFAULTS = {
 }
 STRIP_FRAC = 0.90               # 정보 띠: 사진 아래 10 %
 MIN_SAT_PX = 5                  # 찾을 수 있는 가장 작은 위성 지름(픽셀)
+# 잘린 면(성형체 단면): 시험 사진 12장에서 잘린 면 안쪽 밝기 흔들림(중앙값 절대편차) 2~3, 아닌 곳 6 이상
+# 잘린 면 씨앗(창, 열림, 표준편차 문턱): 두 번 찾아 합침 — 작은 창은 작은 면에, 큰 창은 큰 면에 강함
+FLAT_PASSES = ((5, 11, 6), (9, 7, 7))
+FACE_MAD = 4
+FACE_SOLIDITY = 0.85            # 면적/볼록 껍질 면적
+FACE_MIN_PX = 32                # 재는 가장 작은 면 지름(픽셀) — 바탕의 평평한 조각을 거름
 
-# 사진 종류(SEM_SPEC 1절). 겉모습·분말 단면만 입자를 잰다(벌크 기공률은 3단계).
-KINDS = ("분말 겉모습", "분말 단면", "벌크 단면", "기타")
-MEASURED_KINDS = KINDS[:2]
+# 사진 종류(SEM_SPEC 1절). 성형체 단면은 잘린 평평한 입자 면을 잰다. 벌크 기공률은 아직 없음.
+COMPACT = "성형체 단면"
+KINDS = ("분말 겉모습", "분말 단면", COMPACT, "벌크 단면", "기타")
+MEASURED_KINDS = KINDS[:3]
 
 _ocr = None
 
@@ -42,6 +49,8 @@ def guess_kind(path: str | Path) -> str:
     text = " ".join((p.stem, *p.parts[-3:-1])).lower()
     if re.search(r"(?<![a-z])(eds|edx|map|mapping)(?![a-z])", text):
         return "기타"
+    if re.search(r"성형|압분|compact", text):
+        return COMPACT
     if re.search(r"단면|cross|polish|section", text):
         return "벌크 단면" if re.search(r"벌크|bulk|소결|sinter|적층", text) else "분말 단면"
     return "분말 겉모습"
@@ -231,6 +240,99 @@ def _split_protrusions(lab: np.ndarray, satellite_ratio: float) -> dict[int, int
     return out
 
 
+def _measure(m: np.ndarray, sl: tuple, label: int, W: int, H: int) -> dict:
+    """라벨 하나(m: sl 범위의 bool 마스크)의 크기·형상(픽셀)."""
+    area = int(m.sum())
+    ys, xs = np.nonzero(m)
+    ys, xs = ys + sl[0].start, xs + sl[1].start
+    edge = xs.min() <= 1 or ys.min() <= 1 or xs.max() >= W - 2 or ys.max() >= H - 2
+    cnt, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    c = max(cnt, key=cv2.contourArea)
+    contour = c.reshape(-1, 2) + [sl[1].start, sl[0].start]
+    a, b, ang = feret(contour)
+    ecd = 2 * np.sqrt(area / np.pi)
+    return {
+        "label": label, "edge": edge, "cx": float(xs.mean()), "cy": float(ys.mean()),
+        "area": area, "perimeter": float(cv2.arcLength(c, True)), "ecd": float(ecd),
+        "a": a, "b": b, "angle": ang, "contour": contour,
+        "weight": float(W * H / max((W - ecd) * (H - ecd), 1.0)),
+    }
+
+
+def _disk(d: int) -> np.ndarray:
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (d, d))
+
+
+def _face_regions(g: np.ndarray, smooth: np.ndarray, win: int, opening: int, flat_sd: float):
+    """평평한 곳을 씨앗으로 watershed 로 밝은 테두리까지 넓힌 영역 중 잘린 면 조건에 맞는 것.
+    (입자 dict, 영역 slice, 마스크)를 차례로 낸다."""
+    H, W = g.shape
+    f = smooth.astype(np.float32)
+    sd = np.sqrt(np.maximum(cv2.blur(f * f, (win, win)) - cv2.blur(f, (win, win)) ** 2, 0))
+    flat = cv2.morphologyEx((sd < flat_sd).astype(np.uint8), cv2.MORPH_OPEN, _disk(opening))
+    n, comp, st, _ = cv2.connectedComponentsWithStats(flat)
+    seed_id = np.zeros(n, np.int32)
+    ok = np.flatnonzero(st[:, cv2.CC_STAT_AREA] >= 0.4 * 20 ** 2)
+    ok = ok[ok > 0]
+    seed_id[ok] = np.arange(len(ok)) + 2  # 1 은 배경 씨앗
+    mk = seed_id[comp].astype(np.int32)
+    mk[cv2.dilate((mk > 0).astype(np.uint8), _disk(15)) == 0] = 1
+    cv2.watershed(cv2.cvtColor(smooth, cv2.COLOR_GRAY2BGR), mk)
+    mk[mk < 2] = 0
+    # watershed 는 사진 맨 바깥 한 줄을 경계로 남김 → 가장자리 판정을 위해 안쪽 값으로 채움
+    mk[0], mk[-1] = mk[1], mk[-2]
+    mk[:, 0], mk[:, -1] = mk[:, 1], mk[:, -2]
+
+    for k, sl in enumerate(ndi.find_objects(mk), 1):
+        if sl is None:
+            continue
+        m = (mk[sl] == k).astype(np.uint8)
+        d = int(2 * np.sqrt(m.sum() / np.pi))
+        if d < FACE_MIN_PX:
+            continue
+        r = max(3, d // 6) | 1  # 붙은 혹 깎기
+        opened = cv2.morphologyEx(np.pad(m, r), cv2.MORPH_OPEN, _disk(r))[r:-r, r:-r]
+        n_c, cc, st_c, _ = cv2.connectedComponentsWithStats(opened)
+        if n_c < 2:
+            continue
+        m = cc == 1 + int(st_c[1:, cv2.CC_STAT_AREA].argmax())
+        if 2 * np.sqrt(m.sum() / np.pi) < FACE_MIN_PX:
+            continue
+        inner = g[sl][cv2.erode(m.astype(np.uint8), _disk(7)) > 0]
+        if not inner.size or np.median(np.abs(inner - np.median(inner))) > FACE_MAD:
+            continue
+        p = _measure(m, sl, k, W, H)
+        contour = p["contour"].astype(np.int32)
+        hull = cv2.contourArea(cv2.convexHull(contour))
+        if hull > 0 and cv2.contourArea(contour) / hull >= FACE_SOLIDITY:
+            yield p, sl, m
+
+
+def find_cut_faces(gray: np.ndarray, y0: int | None = None) -> tuple[list[dict], float]:
+    """성형체 단면의 잘린 평평한 입자 면. 돌려줌: (입자 목록 — find_particles 와 같은 dict, 면 면적 비율 %).
+
+    밝은 테두리를 가진 고른 회색 면만 남긴다(안쪽 밝기 FACE_MAD, 볼록도 FACE_SOLIDITY). 위성·겹침은 없음.
+    면적 비율은 가장자리에 걸린 면까지 넣고, 크기 목록에서는 가장자리 면을 뺀다.
+    shortcut: 띠는 사진 아래 10 % 를 통째로 제외. 시험은 KOREATECH JEOL 1280×960 사진 12장뿐이고,
+    테두리가 흐리거나 바탕도 매끈한 저배율 사진은 면을 많이 놓친다 → 손으로 추가(3단계).
+    """
+    g = gray[:y0] if y0 else gray
+    smooth = cv2.medianBlur(g, 5)
+    found = [r for ps in FLAT_PASSES for r in _face_regions(g, smooth, *ps)]
+    used = np.zeros(g.shape, bool)
+    parts, face_area = [], 0
+    # 두 번 찾은 같은 면은 하나만: 가장자리로 번지지 않은 것 우선, 그다음 큰 것
+    for p, sl, m in sorted(found, key=lambda r: (r[0]["edge"], -r[0]["area"])):
+        if used[sl][m].mean() > 0.3:
+            continue
+        used[sl][m] = True
+        face_area += p["area"]
+        if not p["edge"]:
+            p.update(id=len(parts), satellite_of=None, satellites=0, contact=0.0, overlap=False)
+            parts.append(p)
+    return parts, 100.0 * face_area / g.size
+
+
 def find_particles(gray: np.ndarray, y0: int | None = None, min_r: int = 3,
                    satellite_ratio: float = DEFAULTS["satellite_ratio"],
                    overlap_frac: float = DEFAULTS["overlap_frac"]) -> tuple[list[dict], np.ndarray]:
@@ -278,23 +380,9 @@ def find_particles(gray: np.ndarray, y0: int | None = None, min_r: int = 3,
         if sl is None:
             continue
         m = lab[sl] == k + 1
-        area = int(m.sum())
-        if area < 12:
+        if int(m.sum()) < 12:
             continue
-        ys, xs = np.nonzero(m)
-        ys, xs = ys + sl[0].start, xs + sl[1].start
-        edge = xs.min() <= 1 or ys.min() <= 1 or xs.max() >= W - 2 or ys.max() >= H - 2
-        cnt, _ = cv2.findContours(m.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        c = max(cnt, key=cv2.contourArea)
-        contour = c.reshape(-1, 2) + [sl[1].start, sl[0].start]
-        a, b, ang = feret(contour)
-        ecd = 2 * np.sqrt(area / np.pi)
-        parts.append({
-            "label": k + 1, "edge": edge, "cx": float(xs.mean()), "cy": float(ys.mean()),
-            "area": area, "perimeter": float(cv2.arcLength(c, True)), "ecd": float(ecd),
-            "a": a, "b": b, "angle": ang, "contour": contour,
-            "weight": float(W * H / max((W - ecd) * (H - ecd), 1.0)),
-        })
+        parts.append(_measure(m, sl, k + 1, W, H))
     by_label = {p["label"]: p for p in parts}
 
     # 맞닿은 이웃: 입자 테두리 픽셀 바로 옆(3×3)의 다른 라벨
@@ -386,11 +474,16 @@ def summarize(parts: list[dict], um_per_px: float | None, opts: dict | None = No
     return out
 
 
-def analyze(path: str | Path, opts: dict | None = None) -> dict:
-    """사진 한 장: 눈금 + 입자 + 요약. 눈금을 못 읽으면 um_per_px=None(픽셀 단위 요약, 화면에서 직접 입력)."""
+def analyze(path: str | Path, opts: dict | None = None, kind: str | None = None) -> dict:
+    """사진 한 장: 눈금 + 입자 + 요약. 눈금을 못 읽으면 um_per_px=None(픽셀 단위 요약, 화면에서 직접 입력).
+    kind 가 성형체 단면이면 입자 대신 잘린 면을 재고 face_pct(면 면적 비율 %)를 함께 돌려준다."""
     o = {**DEFAULTS, **(opts or {})}
     gray = load_gray(path)
     sc = read_scale(gray)
-    parts, _ = find_particles(gray, sc["y0"], satellite_ratio=o["satellite_ratio"], overlap_frac=o["overlap_frac"])
-    return {"file": str(path), "scale": sc, "particles": parts,
+    face_pct = None
+    if kind == COMPACT:
+        parts, face_pct = find_cut_faces(gray, sc["y0"])
+    else:
+        parts, _ = find_particles(gray, sc["y0"], satellite_ratio=o["satellite_ratio"], overlap_frac=o["overlap_frac"])
+    return {"file": str(path), "scale": sc, "particles": parts, "face_pct": face_pct,
             "summary": summarize(parts, sc["um_per_px"], o), "analysis_version": ANALYSIS_VERSION}

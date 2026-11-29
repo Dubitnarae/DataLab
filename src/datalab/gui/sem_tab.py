@@ -55,7 +55,7 @@ class _Measure(QThread):
 
     def run(self) -> None:
         try:
-            self.done.emit(self.photo, sem.analyze(self.photo["path"]), "")
+            self.done.emit(self.photo, sem.analyze(self.photo["path"], kind=self.photo["kind"]), "")
         except Exception as e:  # 한 장이 실패해도 나머지는 계속
             self.done.emit(self.photo, None, str(e) or type(e).__name__)
 
@@ -75,10 +75,13 @@ class SemTab(QWidget):
         folder_b = QPushButton("폴더 열기...")
         folder_b.clicked.connect(self.folder_dialog)
         self.list = QListWidget()
+        self.list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self.list.setToolTip("Ctrl·Shift 클릭이나 Ctrl+A 로 여러 장을 고르면 사진 종류를 한 번에 바꾸거나 지울 수 있습니다.")
         self.list.currentRowChanged.connect(lambda _: self.show_photo())
         self.kind = QComboBox()
         self.kind.addItems(list(sem.KINDS))
-        self.kind.setToolTip("이름으로 추정한 값. 벌크 단면·기타는 아직 재지 않습니다. 단면의 크기는 잘린 면 크기입니다.")
+        self.kind.setToolTip("이름으로 추정한 값(바꾸면 고른 사진 모두에 적용). 성형체 단면: 잘린 평평한 입자 면만 잽니다. "
+                             "벌크 단면·기타는 아직 재지 않습니다. 단면의 크기는 실제 지름보다 작습니다.")
         self.kind.textActivated.connect(self.set_kind)
         self.basis = QComboBox()
         for k, v in SIZE_BASES.items():
@@ -114,7 +117,7 @@ class SemTab(QWidget):
         form.addRow(self.numbers)
         lv.addLayout(form)
         lv.addWidget(theme.hint("파랑 정상 · 보라 찌그러짐 · 주황 겹침(형상 통계 제외) · 빨강 위성. "
-                                "사진에서 입자를 누르면 표에서 골라집니다."))
+                                "사진에서 입자를 누르면 표에서 골라집니다. 사진 가장자리에 걸린 것은 재지 않습니다."))
         theme.card(left)
 
         self.fig = Figure(layout="constrained")
@@ -197,25 +200,36 @@ class SemTab(QWidget):
         self._fill_summary()
         self._start_next()
 
+    def _selected_rows(self) -> list[int]:
+        rows = sorted(self.list.row(it) for it in self.list.selectedItems())
+        return rows or ([self.list.currentRow()] if self.list.currentRow() >= 0 else [])
+
     def remove_selected(self):
-        i = self.list.currentRow()
-        if i < 0:
-            return
-        self.photos.pop(i)
+        rows = self._selected_rows()
         self.list.blockSignals(True)
-        self.list.takeItem(i)
+        for i in reversed(rows):
+            self.photos.pop(i)
+            self.list.takeItem(i)
         self.list.blockSignals(False)
         self.show_photo()
         self._fill_summary()
 
     def set_kind(self, kind: str):
-        p = self.current()
-        if p:
+        for i in self._selected_rows():
+            p = self.photos[i]
             p["kind"] = kind
-            self._label(self.list.currentRow())
-            self.show_photo()
-            self._fill_summary()
-            self._start_next()
+            if kind in sem.MEASURED_KINDS and p["result"] and not self._fits(p, p["result"]):
+                p["result"] = None  # 재는 방식이 바뀜 → 다시
+            p["error"] = ""
+            self._label(i)
+        self.show_photo()
+        self._fill_summary()
+        self._start_next()
+
+    @staticmethod
+    def _fits(p: dict, result: dict) -> bool:
+        """결과를 낸 방식(입자 / 잘린 면)이 지금 사진 종류와 맞는가."""
+        return (result.get("face_pct") is not None) == (p["kind"] == sem.COMPACT)
 
     def _label(self, i: int):
         p = self.photos[i]
@@ -249,6 +263,8 @@ class SemTab(QWidget):
         self._worker.start()
 
     def _measured(self, photo: dict, result, error: str):
+        if result and photo["kind"] in sem.MEASURED_KINDS and not self._fits(photo, result):
+            return  # 재는 동안 종류를 바꿈 → 버리고 다시
         photo["result"], photo["error"] = result, error
         i = next((i for i, p in enumerate(self.photos) if p is photo), None)
         if i is None:  # 재는 동안 지운 사진
@@ -323,6 +339,7 @@ class SemTab(QWidget):
         s, u = scale or 1.0, "µm" if scale or not parts else "px"
         rows = [[q["id"] + 1, f"{q['ecd'] * s:.2f}", f"{q['a'] * s:.2f}", f"{q['b'] * s:.2f}",
                  f"{sem.sphericity(q, o['sphericity']):.3f}",
+                 "-" if p["kind"] == sem.COMPACT else
                  q["satellites"] if q["satellite_of"] is None else f"→ {q['satellite_of'] + 1}번",
                  state_of(q, o["distorted_ab"])] for q in parts]
         self.particle_table.blockSignals(True)
@@ -338,7 +355,7 @@ class SemTab(QWidget):
             r = p["result"]
             row = [p["path"].name, p["kind"]]
             if not r or p["kind"] not in sem.MEASURED_KINDS:
-                rows.append(row + ["실패" if p["error"] else ""] + [""] * 8)
+                rows.append(row + ["실패" if p["error"] else ""] + [""] * 9)
                 continue
             um = r["scale"]["um_per_px"]
             s = sem.summarize(r["particles"], um, o)
@@ -348,14 +365,16 @@ class SemTab(QWidget):
             shape = s["shape_ok"]
             rows.append(row + [f"{um:.4f}" if um else "-", s["unit"], s["n"], f("size_min"), f("size_median"),
                                f("size_max"), f("sphericity_mean", 3, shape),
-                               f("distorted_pct", 1, shape), f("satellite_pct", 1, shape)])
+                               f("distorted_pct", 1, shape),
+                               f("satellite_pct", 1, shape and p["kind"] != sem.COMPACT),
+                               f"{r['face_pct']:.1f}" if p["kind"] == sem.COMPACT else "-"])
         return rows
 
     def _fill_summary(self):
         o = self.opts()
         size = SIZE_BASES[o["size_basis"]]
         _fill_table(self.summary_table, ["사진", "종류", "µm/픽셀", "단위", "입자 수", f"최소 {size}", f"중앙 {size}",
-                                         f"최대 {size}", f"평균 구형도 {o['sphericity']}", "찌그러짐 %", "위성 %"],
+                                         f"최대 {size}", f"평균 구형도 {o['sphericity']}", "찌그러짐 %", "위성 %", "잘린 면 면적 %"],
                     self.summary_rows())
 
     def copy_table(self):
