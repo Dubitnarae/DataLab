@@ -69,3 +69,31 @@ def test_batch(qtbot, tmp_path, monkeypatch):
     store.close()
     monkeypatch.setattr(sem, "ANALYSIS_VERSION", "sem-next")
     assert "저장 1 · 이미 있음 0" in run()  # 옛 해석 버전은 다시 잼
+
+
+def test_auto_run(tmp_path, monkeypatch):
+    """작업 스케줄러용: 새 사진만 재고, 새로 저장했을 때만 내보내고, 빈 기록 파일은 만들지 않음."""
+    from datalab.gui import sem_tab
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(sem, "_read_text", lambda crop: "")
+    folder = tmp_path / "SEM(EDS)" / "eml-1"
+    folder.mkdir(parents=True)
+    img = np.full((600, 800), 40, np.uint8)
+    cv2.circle(img, (250, 250), 60, 160, -1)
+    cv2.imencode(".png", img)[1].tofile(str(folder / "E260812_001.png"))
+    data = tmp_path / "data"
+    log = data / "SEM_자동처리.log"
+
+    assert sem_tab.auto_run(folder.parent, data) == 0  # 내보낼 위치를 아직 안 골랐어도 재기는 함
+    assert "저장 1" in log.read_text(encoding="utf-8") and "내보낼 위치 없음" in log.read_text(encoding="utf-8")
+    out = tmp_path / "SEM_결과.csv"
+    (tmp_path / "datalab").mkdir(exist_ok=True)
+    (tmp_path / "datalab" / "sem_export.txt").write_text(str(out), encoding="utf-8")
+    assert sem_tab.auto_run(folder.parent, data) == 0  # 새 사진은 없지만 내보낸 파일이 없으니 씀
+    assert len(list(csv.DictReader(out.open(encoding="utf-8-sig")))) == 1
+    mtime = out.stat().st_mtime_ns
+    assert sem_tab.auto_run(folder.parent, data) == 0
+    assert out.stat().st_mtime_ns == mtime  # 바뀐 것이 없으면 다시 쓰지 않음(AI 오피스가 다시 처리하지 않게)
+    assert len(list(data.glob("SEM_일괄처리_*.csv"))) == 1  # 처음 잰 때만
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3

@@ -101,16 +101,19 @@ class _Batch(QThread):
     def __init__(self, folder: Path, db_root: Path, opts: dict, parent=None):
         super().__init__(parent)
         self.folder, self.db_root, self.options = Path(folder), Path(db_root), opts
+        self.count: dict[str, int] = {}
+        self.message = ""
 
     def run(self) -> None:
         rows, count = [], {"저장": 0, "이미 있음": 0, "재지 않는 종류": 0, "실패": 0}
+        self.count = count
         try:
             self._walk(rows, count)
             message = "일괄 처리 끝" if not self.isInterruptionRequested() else "일괄 처리 중지(다시 돌리면 이어 합니다)"
         except Exception as e:  # DB를 못 여는 등 — 그때까지의 기록은 남김
             message = f"일괄 처리 실패: {e}"
         message += " — " + " · ".join(f"{k} {v}" for k, v in count.items())
-        if rows:
+        if count["저장"] or count["실패"]:  # 새로 잰 것이 없으면 기록 파일을 만들지 않음(밤마다 자동 실행)
             try:
                 self.db_root.mkdir(parents=True, exist_ok=True)
                 report = self.db_root / f"SEM_일괄처리_{datetime.now():%Y%m%d_%H%M%S}.csv"
@@ -121,6 +124,7 @@ class _Batch(QThread):
                 message += f" · 기록 {report}"
             except OSError as e:
                 message += f" · 기록 파일을 못 씀: {e}"
+        self.message = message
         self.done.emit(message)
 
     def _walk(self, rows: list, count: dict) -> None:
@@ -159,6 +163,43 @@ class _Batch(QThread):
                     rows.append([str(f), "실패", kind, "", "", "", str(e) or type(e).__name__])
         finally:
             store.close()
+
+
+def export_path() -> Path | None:
+    """「AI 오피스로 내보내기」로 마지막에 고른 위치(없으면 None)."""
+    try:
+        return Path((updater.config_dir() / "sem_export.txt").read_text(encoding="utf-8").strip())
+    except OSError:
+        return None
+
+
+def auto_run(folder: str | Path, db_root: Path = db.DATA_DIR) -> int:
+    """`DataLab.exe --sem-auto <폴더>`(작업 스케줄러): 창 없이 새 사진만 재서 저장하고, 새로 저장한 것이 있거나
+    내보낸 파일이 없으면 마지막 위치로 내보낸다. 결과는 SEM_자동처리.log 에 한 줄. 돌려줌: 0 정상, 1 실패."""
+    o = {k: sem.DEFAULTS[k] for k in ("size_basis", "sphericity", "distorted_ab")}
+    o.update(load_settings())
+    b = _Batch(Path(folder), db_root, o)
+    b.run()  # 스레드를 띄우지 않고 이 자리에서
+    line, ok = b.message, not b.message.startswith("일괄 처리 실패")
+    out = export_path()
+    if ok and out and (b.count.get("저장") or not out.exists()):
+        try:
+            store = db.Store(db_root)
+            try:
+                line += f" · 내보냄 {store.sem_export(out)}줄 {out}"
+            finally:
+                store.close()
+        except (OSError, sqlite3.Error) as e:
+            line, ok = line + f" · 내보내기 실패: {e}", False
+    elif not out:
+        line += " · 내보낼 위치 없음(SEM 탭 「AI 오피스로 내보내기」를 한 번 하세요)"
+    try:
+        db_root.mkdir(parents=True, exist_ok=True)
+        with open(db_root / "SEM_자동처리.log", "a", encoding="utf-8") as fh:
+            fh.write(f"{datetime.now():%Y-%m-%d %H:%M} {folder} — {line}\n")
+    except OSError:
+        ok = False
+    return 0 if ok else 1
 
 
 class SemTab(QWidget):
