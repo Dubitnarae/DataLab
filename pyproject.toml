@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "datalab"
-version = "0.9.7"
+version = "0.9.8"
 description = "R&D 데이터 해석·그래프 — VSM·XRD 해석, 논문·PPT용 그래프"
 authors = [{ name = "KIM YEONGDO" }]
 requires-python = ">=3.12"
@@ -18,7 +18,7 @@ dependencies = [
     "opencv-python-headless>=4.10",
     "rapidocr-onnxruntime>=1.2",
     # XRD 판정·피크·Scherrer는 xrdcheck가 맡는다(CLAUDE.md: 복사·재구현 금지). 태그 고정.
-    "xrdcheck @ git+https://github.com/Dubitnarae/xrd-amorph-checker@v0.9.0",
+    "xrdcheck @ git+https://github.com/Dubitnarae/xrd-amorph-checker@v0.9.1",
 ]
 
 [project.optional-dependencies]
