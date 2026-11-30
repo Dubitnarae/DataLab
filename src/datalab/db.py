@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import platform
@@ -32,6 +33,7 @@ CREATE TABLE IF NOT EXISTS tags (
 CREATE TABLE IF NOT EXISTS psa_links (
     sample_id INTEGER NOT NULL REFERENCES samples(id), psa_key TEXT NOT NULL, record_json TEXT NOT NULL,
     PRIMARY KEY (sample_id, psa_key));
+CREATE INDEX IF NOT EXISTS measurements_sample ON measurements(sample_id, kind);
 """
 
 
@@ -222,7 +224,8 @@ class Store:
         meas = self.con.execute(
             "SELECT m.id, s.name, s.composition, s.process, s.lot,"
             " (SELECT GROUP_CONCAT(tag, ', ') FROM (SELECT tag FROM tags WHERE sample_id = s.id ORDER BY tag)),"
-            " m.kind, m.file_name, m.measured_at FROM measurements m JOIN samples s ON s.id = m.sample_id"
+            " m.kind, m.file_name, json_extract(m.raw_meta_json, '$.source_path'), m.measured_at"
+            " FROM measurements m JOIN samples s ON s.id = m.sample_id"
             f" WHERE s.id IN ({marks}) AND (? IS NULL OR m.kind = ?) ORDER BY s.name, m.created_at, m.id",
             (*sample_ids, kind, kind)).fetchall()
         cols: dict[str, int] = {}
@@ -235,9 +238,20 @@ class Store:
             cols.setdefault(head, len(cols))
             vals.setdefault(mid, {})[head] = value
             ver[mid] = av
-        heads = ["시료", "조성", "공정", "로트", "태그", "종류", "원본 파일", "측정일", "해석 버전", *cols]
+        heads = ["시료", "조성", "공정", "로트", "태그", "종류", "원본 파일", "원본 경로", "측정일", "해석 버전", *cols]
         rows = [[*m[1:], ver.get(m[0]), *(vals.get(m[0], {}).get(h) for h in cols)] for m in meas]
         return heads, rows
+
+    def sem_export(self, path: str | Path) -> int:
+        """SEM 측정 전체를 비교표 열 그대로 CSV(UTF-8 BOM)로. AI 오피스 분석 대장이 '원본 경로'로 사진을 맞춘다. 돌려줌: 줄 수."""
+        heads, rows = self.compare([x["id"] for x in self.samples("", "SEM")], "SEM")
+        tmp = Path(path).with_name(Path(path).name + ".tmp")  # 읽는 쪽이 반쯤 쓴 파일을 보지 않게
+        with tmp.open("w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(heads)
+            w.writerows(rows)
+        tmp.replace(path)
+        return len(rows)
 
     def backup(self, dest: str | Path) -> Path:
         """dest 안 DataLab_Backup 폴더에 날짜별 DB 사본 + originals(없는 것만, SHA 대조). 돌려줌: DB 사본 경로.

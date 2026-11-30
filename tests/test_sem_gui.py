@@ -1,5 +1,6 @@
 """SEM 탭: 합성 사진을 열어 재고, 표·기준 변경·손 수정·종류 변경·지우기를 확인."""
 
+import csv
 from types import SimpleNamespace
 
 import cv2
@@ -133,5 +134,11 @@ def test_sem_db_save_restore_find(qtbot, tmp_path, monkeypatch):
     assert tab.find_db() == 1
     assert tab.list.item(0).text().startswith("powder.png") and "30µm 부근 1개" in tab.list.item(0).text()
     assert tab.find_db() == 1 and len(tab.photos) == 1  # 다시 찾아도 겹쳐 열지 않음
+
+    out = tmp_path / "SEM_결과.csv"
+    assert tab.export_db(str(out)) == 1
+    rows = list(csv.DictReader(out.open(encoding="utf-8-sig")))
+    assert rows[0]["시료"] == "LotA" and rows[0]["원본 경로"] == str(f) and float(rows[0]["입자 수"]) == 1
+    assert (tmp_path / "datalab" / "sem_export.txt").read_text(encoding="utf-8") == str(out)  # 다음엔 이 위치
     tab.find_um.setValue(50)
     assert tab.find_db() == 0 and "부근" not in tab.list.item(0).text()

@@ -18,7 +18,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QInputDialog, QLineEdit, QListWidget, QPushButton, QSplitter, QTableWidget, QTabWidget, QVBoxLayout, QWidget)
 
 from datalab import db, updater
@@ -250,6 +250,11 @@ class SemTab(QWidget):
         psa_b.setToolTip("고른 분말 겉모습 사진의 입자 크기를 PSA 뷰어의 분포 곡선과 겹쳐 봅니다.")
         psa_b.clicked.connect(lambda _: self.show_psa())
         lv.addWidget(psa_b)
+        export_b = QPushButton("AI 오피스로 내보내기...")
+        export_b.setToolTip("DB에 저장한 SEM 사진 결과 전체를 CSV 한 파일로 씁니다. AI 오피스 분석 대장이 이 파일을 읽어 "
+                            "Claude 커넥터에서 검색되게 합니다. 고른 위치는 기억합니다.")
+        export_b.clicked.connect(lambda _: self.export_db())
+        lv.addWidget(export_b)
         lv.addWidget(theme.hint("파랑 정상 · 보라 찌그러짐 · 주황 겹침(형상 통계 제외) · 빨강 위성. "
                                 "사진에서 입자를 누르면 표에서 골라집니다. 사진 가장자리에 걸린 것은 재지 않습니다."))
         theme.card(left)
@@ -411,6 +416,33 @@ class SemTab(QWidget):
             return saved
         self.mw.status.setText(f"SEM 사진 {saved}장을 DB에 저장했습니다.")
         return saved
+
+    def export_db(self, path: str | None = None) -> int:
+        """DB의 SEM 결과 전체를 CSV로(AI 오피스 분석 대장용). 돌려줌: 줄 수(취소·실패 -1)."""
+        memo = updater.config_dir() / "sem_export.txt"
+        if path is None:
+            try:
+                last = memo.read_text(encoding="utf-8").strip()
+            except OSError:
+                last = str(self._db_root() / "SEM_결과.csv")
+            path, _ = QFileDialog.getSaveFileName(self, "AI 오피스용 SEM 결과 CSV", last, "CSV (*.csv)")
+            if not path:
+                return -1
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)  # 사진 수천 장이면 10초쯤 걸림
+        try:
+            store = db.Store(self._db_root())
+            try:
+                n = store.sem_export(path)
+            finally:
+                store.close()
+                QApplication.restoreOverrideCursor()
+            memo.parent.mkdir(parents=True, exist_ok=True)
+            memo.write_text(path, encoding="utf-8")
+        except (OSError, sqlite3.Error) as e:
+            self.mw.status.setText(f"SEM 결과 내보내기 실패: {e}")
+            return -1
+        self.mw.status.setText(f"SEM 사진 {n}장 결과를 {path} 에 썼습니다.")
+        return n
 
     def show_psa(self, library: Path = link.PSA_LIBRARY):
         """고른 분말 겉모습 사진(눈금 있는 것)의 입자 크기를 모아 PSA 겹쳐 보기 창을 연다."""
