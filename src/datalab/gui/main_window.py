@@ -648,11 +648,9 @@ class MainWindow(QMainWindow):
                     args = (d.path, "VSM", it["name"], res, vsm_an.ANALYSIS_VERSION, None,
                             d.file_format, {**d.meta, "device": d.device})
                 else:
-                    import xrdcheck
-                    res = {k: (v, "") for k, v in xrd_an.summary(it["xrd_result"]).items()}  # 단위는 열 이름 안에
-                    md = d.measurement_date
-                    args = (d.source_path, "XRD", it["name"], res, f"xrdcheck-{xrdcheck.__version__}",
-                            md.isoformat() if md else None, None, None)
+                    from datalab import xrd_auto
+                    args = list(xrd_auto.measurement(d.source_path, d, it["xrd_result"]))
+                    args[2] = it["name"]  # 화면에서 고친 표시 이름
                 _, is_new = store.add_measurement(*args)
                 new += is_new
                 upd += not is_new

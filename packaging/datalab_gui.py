@@ -14,6 +14,10 @@ if __name__ == "__main__":
         from datalab.gui.sem_tab import auto_run
 
         sys.exit(auto_run(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--xrd-auto":  # 작업 스케줄러: 창 없이 XRD 새 원본 판정·내보내기
+        from datalab.xrd_auto import auto_run as xrd_auto_run
+
+        sys.exit(xrd_auto_run(sys.argv[2]))
     from datalab.gui.app import run
 
     sys.exit(run(sys.argv[1:]))

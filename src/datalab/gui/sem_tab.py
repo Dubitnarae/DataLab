@@ -186,7 +186,7 @@ def auto_run(folder: str | Path, db_root: Path = db.DATA_DIR) -> int:
         try:
             store = db.Store(db_root)
             try:
-                line += f" · 내보냄 {store.sem_export(out)}줄 {out}"
+                line += f" · 내보냄 {store.export(out)}줄 {out}"
             finally:
                 store.close()
         except (OSError, sqlite3.Error) as e:
@@ -473,7 +473,7 @@ class SemTab(QWidget):
         try:
             store = db.Store(self._db_root())
             try:
-                n = store.sem_export(path)
+                n = store.export(path)
             finally:
                 store.close()
                 QApplication.restoreOverrideCursor()

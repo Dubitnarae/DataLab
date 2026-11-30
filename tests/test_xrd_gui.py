@@ -405,3 +405,34 @@ def test_db_compare_xlsx(qtbot, tmp_path, xrd_file):
     qtbot.addWidget(c2)
     assert c2.table.rowCount() == 3 and "판정" in c2.heads and "Hc (Oe)" in c2.heads
     d.reject()
+
+
+def test_xrd_auto_run(tmp_path, monkeypatch, xrd_file):
+    """작업 스케줄러용: 새 원본만 판정·저장, 새로 저장했을 때만 SEM 내보내기 옆 XRD_결과.csv 로 내보냄."""
+    import csv
+    import shutil
+
+    from datalab import xrd_auto
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(xrd_auto, "EXTS", (".xy",))  # 시험 패턴은 텍스트 2열
+    folder = tmp_path / "XRD" / "eml-1"
+    folder.mkdir(parents=True)
+    shutil.copy(xrd_file, folder / "s1.xy")
+    (folder / "s1.csv").write_text("같은 측정의 사본")  # 원본 형식이 아니면 건너뜀
+    data = tmp_path / "data"
+    log = data / "XRD_자동처리.log"
+    assert xrd_auto.auto_run(folder.parent, data) == 0
+    assert "저장 1" in log.read_text(encoding="utf-8") and "내보낼 위치 없음" in log.read_text(encoding="utf-8")
+    out = tmp_path / "AI" / "SEM_결과.csv"
+    out.parent.mkdir()
+    (tmp_path / "datalab").mkdir(exist_ok=True)
+    (tmp_path / "datalab" / "sem_export.txt").write_text(str(out), encoding="utf-8")
+    assert xrd_auto.auto_run(folder.parent, data) == 0
+    rows = list(csv.DictReader((out.parent / "XRD_결과.csv").open(encoding="utf-8-sig")))
+    assert len(rows) == 1 and rows[0]["원본 경로"] == str(folder / "s1.xy") and rows[0]["판정"]
+    assert list(rows[0]).count("원본 경로") == 1
+    mtime = (out.parent / "XRD_결과.csv").stat().st_mtime_ns
+    assert xrd_auto.auto_run(folder.parent, data) == 0
+    assert (out.parent / "XRD_결과.csv").stat().st_mtime_ns == mtime  # 바뀐 것이 없으면 다시 쓰지 않음
+    assert "이미 있음 1" in log.read_text(encoding="utf-8").splitlines()[-1]

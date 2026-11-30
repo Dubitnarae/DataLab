@@ -1,4 +1,4 @@
 """DataLab — R&D 데이터 해석·그래프."""
 
-__version__ = "0.9.5"
+__version__ = "0.9.6"
 __author__ = "KIM YEONGDO"

@@ -120,9 +120,8 @@ class Store:
                                 (row[0], analysis_version)).fetchone() is not None
 
     def fill_source(self, digest: str, source: str):
-        """저장한 SEM 사진에 원본 경로가 없으면 채운다(다시 재지 않음)."""
-        row = self.con.execute("SELECT id, raw_meta_json FROM measurements WHERE file_sha256 = ? AND kind = 'SEM'",
-                               (digest,)).fetchone()
+        """저장한 측정에 원본 경로가 없으면 채운다(다시 재지 않음)."""
+        row = self.con.execute("SELECT id, raw_meta_json FROM measurements WHERE file_sha256 = ?", (digest,)).fetchone()
         if row is None:
             return
         meta = json.loads(row[1] or "{}")
@@ -228,6 +227,7 @@ class Store:
             " FROM measurements m JOIN samples s ON s.id = m.sample_id"
             f" WHERE s.id IN ({marks}) AND (? IS NULL OR m.kind = ?) ORDER BY s.name, m.created_at, m.id",
             (*sample_ids, kind, kind)).fetchall()
+        fixed = ["시료", "조성", "공정", "로트", "태그", "종류", "원본 파일", "원본 경로", "측정일", "해석 버전"]
         cols: dict[str, int] = {}
         vals: dict[int, dict[str, object]] = {}
         ver: dict[int, str] = {}
@@ -235,16 +235,18 @@ class Store:
                 f"SELECT measurement_id, key, value, unit, analysis_version FROM results"
                 f" WHERE measurement_id IN ({','.join('?' * len(meas))}) ORDER BY rowid", [m[0] for m in meas]):
             head = f"{key} ({unit})" if unit else key
+            if head in fixed:  # 옛 XRD 저장분은 결과에 '원본 경로'가 있음 — 같은 이름 열을 두 번 만들지 않음
+                continue
             cols.setdefault(head, len(cols))
             vals.setdefault(mid, {})[head] = value
             ver[mid] = av
-        heads = ["시료", "조성", "공정", "로트", "태그", "종류", "원본 파일", "원본 경로", "측정일", "해석 버전", *cols]
+        heads = [*fixed, *cols]
         rows = [[*m[1:], ver.get(m[0]), *(vals.get(m[0], {}).get(h) for h in cols)] for m in meas]
         return heads, rows
 
-    def sem_export(self, path: str | Path) -> int:
-        """SEM 측정 전체를 비교표 열 그대로 CSV(UTF-8 BOM)로. AI 오피스 분석 대장이 '원본 경로'로 사진을 맞춘다. 돌려줌: 줄 수."""
-        heads, rows = self.compare([x["id"] for x in self.samples("", "SEM")], "SEM")
+    def export(self, path: str | Path, kind: str = "SEM") -> int:
+        """한 종류(SEM·XRD) 측정 전체를 비교표 열 그대로 CSV(UTF-8 BOM)로. AI 오피스 분석 대장이 '원본 경로'로 원본을 맞춘다. 돌려줌: 줄 수."""
+        heads, rows = self.compare([x["id"] for x in self.samples("", kind)], kind)
         tmp = Path(path).with_name(Path(path).name + ".tmp")  # 읽는 쪽이 반쯤 쓴 파일을 보지 않게
         with tmp.open("w", encoding="utf-8-sig", newline="") as fh:
             w = csv.writer(fh)
