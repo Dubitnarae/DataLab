@@ -948,8 +948,12 @@ class MainWindow(QMainWindow):
                 dlg.setValue(min(done_kb, total_kb))
                 dlg.setLabelText(f"v{rel.version} 내려받는 중... {done_kb / 1024:.0f} / {total_kb / 1024:.0f} MB")
 
-        def on_ready(app_dir: str):
+        def finish() -> None:
+            dlg.canceled.disconnect()  # 진행 창은 닫힐 때도 canceled를 내보내 '취소'로 잘못 처리됐다
             dlg.close()
+
+        def on_ready(app_dir: str) -> None:
+            finish()
             if cancelled:
                 return
             QMessageBox.information(self, "업데이트",
@@ -958,8 +962,8 @@ class MainWindow(QMainWindow):
             self.close()
             QApplication.quit()
 
-        def on_failed(msg: str):
-            dlg.close()
+        def on_failed(msg: str) -> None:
+            finish()
             if not cancelled:
                 QMessageBox.warning(self, "업데이트", msg)
 
