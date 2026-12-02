@@ -436,3 +436,9 @@ def test_xrd_auto_run(tmp_path, monkeypatch, xrd_file):
     assert xrd_auto.auto_run(folder.parent, data) == 0
     assert (out.parent / "XRD_결과.csv").stat().st_mtime_ns == mtime  # 바뀐 것이 없으면 다시 쓰지 않음
     assert "이미 있음 1" in log.read_text(encoding="utf-8").splitlines()[-1]
+    # 적어 둔 경로의 파일이 없어지면(사본 폴더 정리) 남은 같은 원본 경로로 바꾸고 다시 내보냄
+    moved = folder.rename(folder.parent / "eml-2")
+    assert xrd_auto.auto_run(folder.parent, data) == 0
+    assert "경로 바꿈 1" in log.read_text(encoding="utf-8").splitlines()[-1]
+    rows = list(csv.DictReader((out.parent / "XRD_결과.csv").open(encoding="utf-8-sig")))
+    assert rows[0]["원본 경로"] == str(moved / "s1.xy")

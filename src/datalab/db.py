@@ -119,17 +119,21 @@ class Store:
         return self.con.execute("SELECT 1 FROM results WHERE measurement_id = ? AND analysis_version = ?",
                                 (row[0], analysis_version)).fetchone() is not None
 
-    def fill_source(self, digest: str, source: str):
-        """저장한 측정에 원본 경로가 없으면 채운다(다시 재지 않음)."""
+    def fill_source(self, digest: str, source: str) -> bool:
+        """저장한 측정에 원본 경로가 없거나, 적어 둔 경로의 파일이 지워졌으면(사본 폴더 정리) 채운다(다시 재지 않음).
+        돌려줌: 바꿨는가."""
         row = self.con.execute("SELECT id, raw_meta_json FROM measurements WHERE file_sha256 = ?", (digest,)).fetchone()
         if row is None:
-            return
+            return False
         meta = json.loads(row[1] or "{}")
-        if not meta.get("source_path"):
-            meta["source_path"] = source
-            with self.con:
-                self.con.execute("UPDATE measurements SET raw_meta_json = ? WHERE id = ?",
-                                 (json.dumps(meta, ensure_ascii=False), row[0]))
+        old = meta.get("source_path")
+        if old == source or (old and Path(old).exists()):
+            return False
+        meta["source_path"] = source
+        with self.con:
+            self.con.execute("UPDATE measurements SET raw_meta_json = ? WHERE id = ?",
+                             (json.dumps(meta, ensure_ascii=False), row[0]))
+        return True
 
     def sem_saved(self, digest: str | None = None) -> list[dict]:
         """저장한 SEM 사진: sha·sample·file_name·path(원본 사본)·meta. digest 를 주면 그 원본만."""

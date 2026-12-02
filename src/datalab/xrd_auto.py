@@ -42,7 +42,9 @@ def _walk(folder: Path, store: db.Store, count: dict, failed: list):
         try:
             digest = db.sha256(f)
             if store.up_to_date(digest, ver):
-                store.fill_source(digest, str(f.absolute()))  # 손으로 저장해 둔 옛 측정에 경로만 채움
+                # 손으로 저장해 둔 옛 측정, 또는 사본 폴더가 지워져 경로가 끊긴 측정에 경로만 채움
+                if store.fill_source(digest, str(f.absolute())):
+                    count["경로 바꿈"] += 1
                 count["이미 있음"] += 1
                 continue
             kind, pat = load_any(f)
@@ -61,7 +63,7 @@ def auto_run(folder: str | Path, db_root: Path = db.DATA_DIR) -> int:
     """결과는 XRD_자동처리.log 에 한 줄(실패한 파일은 그 아래 줄마다). 돌려줌: 0 정상, 1 실패."""
     from datalab.gui.sem_tab import export_path
 
-    count, failed, ok = {"저장": 0, "이미 있음": 0, "실패": 0}, [], True
+    count, failed, ok = {"저장": 0, "이미 있음": 0, "경로 바꿈": 0, "실패": 0}, [], True
     try:
         store = db.Store(db_root)
         try:
@@ -69,7 +71,7 @@ def auto_run(folder: str | Path, db_root: Path = db.DATA_DIR) -> int:
             line = "판정 끝 — " + " · ".join(f"{k} {v}" for k, v in count.items())
             sem_out = export_path()
             out = sem_out.with_name(EXPORT_NAME) if sem_out else None
-            if out and (count["저장"] or not out.exists()):
+            if out and (count["저장"] or count["경로 바꿈"] or not out.exists()):
                 line += f" · 내보냄 {store.export(out, 'XRD')}줄 {out}"
             elif not out:
                 line += " · 내보낼 위치 없음(SEM 탭 「AI 오피스로 내보내기」를 한 번 하세요 — 같은 폴더에 씀)"
