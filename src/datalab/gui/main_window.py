@@ -177,6 +177,15 @@ class MainWindow(QMainWindow):
         form.addRow("피크 자동 찾기", self._row(self.sta_dir, sta_auto))
         form.addRow("비정질 기준 시료", self.sta_ref)
         form.addRow("세로 띄우기 (mW/mg)", self.sta_wf)
+        from PySide6.QtWidgets import QSpinBox
+        self.kis_n = QSpinBox()
+        self.kis_n.setRange(1, 9)
+        self.kis_n.setPrefix("발열 피크 ")
+        self.kis_n.setToolTip("온도 순서로 몇 번째 발열 피크로 계산할지(1 = 1차 결정화)")
+        kis = QPushButton("Kissinger 계산")
+        kis.setToolTip("체크한 시료(같은 조성, 승온 속도만 다르게 3개 이상)의 피크 온도로 활성화 에너지 Ea")
+        kis.clicked.connect(self.kissinger)
+        form.addRow("활성화 에너지", self._row(self.kis_n, kis))
         self._opt_form = form
         self._mode_rows = {"VSM": range(start, vsm_end), "XRD": range(vsm_end, xrd_end),
                            "STA": range(xrd_end, form.rowCount())}
@@ -583,6 +592,32 @@ class MainWindow(QMainWindow):
         for it in items:
             it["sta_ranges"] = list(r)
         self.redraw()
+
+    def kissinger(self) -> dict | None:
+        """체크한 STA 시료의 n번째 발열 피크 온도와 승온 속도로 Kissinger 활성화 에너지. 결과 창 + 클립보드(Excel)."""
+        n, pts, skip = self.kis_n.value(), [], []
+        for it in (x for x in self.checked() if x["kind"] == "STA"):
+            exo = sorted((p for p in self._sta_peaks(it) if "오류" not in p and p["종류"] == "발열"), key=lambda p: p["피크 (°C)"])
+            rate = it["data"].meta.get("RATE_K_MIN")
+            if len(exo) >= n and rate:
+                pts.append((it["name"], float(rate), exo[n - 1]["피크 (°C)"]))
+            else:
+                skip.append(it["name"])
+        try:
+            r = sta_an.kissinger([b for _, b, _ in pts], [t for _, _, t in pts])
+        except ValueError as e:
+            QMessageBox.information(self, "Kissinger", f"{e}.\n지금 쓸 수 있는 측정 {len(pts)}개"
+                                    + (f", 피크 구간·승온 속도가 없어 뺀 시료: {', '.join(skip)}" if skip else ""))
+            return None
+        tab = "\t"
+        lines = [tab.join(["시료", "승온 속도 (K/min)", "Tp (°C)", "1/Tp (1/K)", "ln(β/Tp²)"])]
+        lines += [tab.join([a, f"{b:g}", f"{t:.1f}", f"{x:.6g}", f"{y:.5g}"])
+                  for (a, b, t), x, y in zip(pts, r["1/Tp (1/K)"], r["ln(β/Tp²)"])]
+        lines.append(tab.join(["Ea (kJ/mol)", f"{r['Ea (kJ/mol)']:.1f}", "R²", f"{r['R²']:.4f}"]))
+        QApplication.clipboard().setText("\n".join(lines))
+        QMessageBox.information(self, "Kissinger", f"발열 피크 {n}: Ea = {r['Ea (kJ/mol)']:.1f} kJ/mol (R² {r['R²']:.4f}, 측정 {r['n']}개)"
+                                + (f"\n뺀 시료: {', '.join(skip)}" if skip else "") + "\n\n표를 클립보드에 복사했습니다(Excel 붙여넣기).")
+        return r
 
     def auto_ranges(self, items: list[dict]) -> int:
         """시료마다 피크 구간 후보를 찾아 넣는다(데이터 처리 적용 뒤 곡선). 돌려줌: 찾은 구간 수."""

@@ -143,17 +143,24 @@ def test_auto_ranges_synthetic():
 
 @pytest.mark.skipif(not (REAL / "ref_auto.json").exists(), reason="실측 STA 파일 없음(samples/sta, 커밋 안 함)")
 def test_auto_ranges_vs_proteus():
-    """실측 파일: Proteus 보고서 피크(온도 ±4 °C)를 85 % 넘게 찾고, 헛잡는 것은 파일당 평균 0.8개 이하."""
+    """실측 파일: Proteus 보고서 피크(온도 ±4 °C)를 88 % 넘게 찾고, 헛잡는 것은 파일당 평균 0.8개 이하,
+    찾은 피크의 면적은 보고서와 중앙 10 % 안(구간 끝은 분석자마다 다름)."""
     refs = json.loads((REAL / "ref_auto.json").read_text(encoding="utf-8"))
     hit = total = extra = 0
+    errs = []
     for ref in refs:
         d = read_sta(REAL / ref["file"])
-        got = [sta_an.dsc_peak(d.temp, d.time_min, d.dsc, lo, hi, d.exo)["피크 (°C)"]
+        got = [sta_an.dsc_peak(d.temp, d.time_min, d.dsc, lo, hi, d.exo)
                for lo, hi in sta_an.auto_ranges(d.temp, d.dsc, d.exo)]
-        hit += sum(any(abs(w - x) <= 4 for x in got) for w in ref["peaks"])
+        for w, a in zip(ref["peaks"], ref["areas"]):
+            m = [g for g in got if abs(w - g["피크 (°C)"]) <= 4]
+            if m:
+                hit += 1
+                errs.append(abs(m[0]["면적 (J/g)"] - a) / abs(a))
         total += len(ref["peaks"])
-        extra += sum(not any(abs(w - x) <= 4 for w in ref["peaks"]) for x in got)
-    assert hit / total > 0.85 and extra / len(refs) <= 0.8, (hit, total, extra)
+        extra += sum(not any(abs(w - g["피크 (°C)"]) <= 4 for w in ref["peaks"]) for g in got)
+    assert hit / total > 0.88 and extra / len(refs) <= 0.8, (hit, total, extra)
+    assert np.median(errs) < 0.10, np.median(errs)
 
 
 def test_gui_auto_ranges(qtbot, tmp_path):
@@ -218,7 +225,9 @@ def test_sta_auto_run(tmp_path, monkeypatch):
     folder.mkdir(parents=True)
     netzsch(folder, "M1 260304A")
     (folder / "다른.csv").write_text("a,b\n1,2\n")  # STA 가 아닌 CSV 는 건너뜀
-    out = tmp_path / "AI" / "SEM_결과.csv"
+    (folder / "M1 260304A.ngb-ds5").write_bytes(b"PK")  # CSV(ExpDat_M1 260304A.csv)가 있는 원본
+    (folder / "HX 9.ngb-ds5").write_bytes(b"PK")  # CSV 로 내보내지 않은 원본 → 기록에 알림
+    out =tmp_path / "AI" / "SEM_결과.csv"
     out.parent.mkdir()
     (tmp_path / "datalab").mkdir(exist_ok=True)
     (tmp_path / "datalab" / "sem_export.txt").write_text(str(out), encoding="utf-8")
@@ -229,5 +238,39 @@ def test_sta_auto_run(tmp_path, monkeypatch):
     r = rows[0]
     assert float(r["피크1 온도 (°C)"]) == pytest.approx(520, abs=1) and float(r["Tx1 (°C)"]) < 520
     assert r["로트"] == "M1-260304A" and r["피크 구간"] == "자동 찾기(발열)" and r["원본 경로"].endswith(".csv")
+    log = (data / "STA_자동처리.log").read_text(encoding="utf-8")
+    assert "CSV 없는 원본 1" in log and "HX 9.ngb-ds5" in log and "M1 260304A.ngb-ds5" not in log
     assert sta_auto.auto_run(folder.parent, data) == 0
-    assert "이미 있음 1" in (data / "STA_자동처리.log").read_text(encoding="utf-8").splitlines()[-1]
+    assert "이미 있음 1" in (data / "STA_자동처리.log").read_text(encoding="utf-8").splitlines()[-2]
+
+
+def test_kissinger():
+    from scipy.optimize import brentq
+
+    ea, c = 300e3, 30.0  # J/mol, 절편
+    rates = [5, 10, 20, 40]
+    tp = [brentq(lambda T: np.log(b / T**2) + ea / (sta_an.R_GAS * T) - c, 400, 2000) - 273.15 for b in rates]
+    r = sta_an.kissinger(rates, tp)
+    assert r["Ea (kJ/mol)"] == pytest.approx(300, rel=1e-6) and r["R²"] == pytest.approx(1) and r["n"] == 4
+    with pytest.raises(ValueError):
+        sta_an.kissinger([10, 10, 20], [500, 501, 510])  # 승온 속도 종류가 3개 미만
+
+
+def test_gui_kissinger(qtbot, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from datalab.gui.main_window import MainWindow
+
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a: shown.append(a[2]))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.open_paths([str(netzsch(tmp_path, n)) for n in ("a", "b", "c")])
+    for it, rate, shift in zip(w.items, ("5.0", "10.0", "20.0"), (0, 8, 16)):
+        it["data"].meta["RATE_K_MIN"] = rate
+        it["data"].temp = it["data"].temp + shift  # 빠를수록 피크가 높은 온도로
+    assert w.kissinger() is None and "3개 이상" in shown[-1]  # 피크 구간이 아직 없음
+    w.auto_ranges(w.checked())
+    r = w.kissinger()
+    assert r["n"] == 3 and "Ea =" in shown[-1]
+    assert QApplication.clipboard().text().splitlines()[0].startswith("시료\t승온 속도")

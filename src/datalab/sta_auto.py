@@ -28,6 +28,18 @@ def measurement(path: Path, d) -> tuple:
             {**d.meta, "source_path": str(path.absolute())})
 
 
+def no_csv(folder: Path) -> list[Path]:
+    """CSV 로 내보내지 않은 NETZSCH 원본(.ngb-ds5). 원본 값은 Proteus 안에서 보정(바탕 측정 빼기·감도 파일)한 뒤에야
+    CSV 와 같아지므로 직접 읽지 않고, 장비 PC 에서 「Export data」로 CSV 를 만들도록 알린다. 같은 폴더 CSV 이름에
+    원본 이름이 들어 있으면 있는 것(ExpDat_1-1-2.csv ← 1-1.ngb-ds5, 빈칸은 무시)."""
+    out = []
+    for f in sorted(folder.rglob("*.ngb-ds5")):
+        key = f.stem.lower().replace(" ", "")
+        if not any(key in c.stem.lower().replace(" ", "") for c in f.parent.glob("*.csv")):
+            out.append(f)
+    return out
+
+
 def _walk(folder: Path, store: db.Store, count: dict, failed: list):
     from datalab.analysis import link
     from datalab.analysis import sta as sta_an
@@ -56,12 +68,14 @@ def auto_run(folder: str | Path, db_root: Path = db.DATA_DIR) -> int:
     """결과는 STA_자동처리.log 에 한 줄(실패한 파일은 그 아래 줄마다). 돌려줌: 0 정상, 1 실패."""
     from datalab.gui.sem_tab import export_path
 
-    count, failed, ok = {"저장": 0, "이미 있음": 0, "경로 바꿈": 0, "실패": 0}, [], True
+    count, failed, ok, missing = {"저장": 0, "이미 있음": 0, "경로 바꿈": 0, "실패": 0}, [], True, []
     try:
         store = db.Store(db_root)
         try:
             _walk(Path(folder), store, count, failed)
-            line = "처리 끝 — " + " · ".join(f"{k} {v}" for k, v in count.items())
+            missing = no_csv(Path(folder))
+            line = ("처리 끝 — " + " · ".join(f"{k} {v}" for k, v in count.items())
+                    + f" · CSV 없는 원본 {len(missing)}")
             sem_out = export_path()
             out = sem_out.with_name(EXPORT_NAME) if sem_out else None
             if out and (count["저장"] or count["경로 바꿈"] or not out.exists()):
@@ -75,7 +89,8 @@ def auto_run(folder: str | Path, db_root: Path = db.DATA_DIR) -> int:
     try:
         Path(db_root).mkdir(parents=True, exist_ok=True)
         with open(Path(db_root) / "STA_자동처리.log", "a", encoding="utf-8") as fh:
-            fh.write(f"{datetime.now():%Y-%m-%d %H:%M} {folder} — {line}\n" + "".join(f"  실패: {x}\n" for x in failed))
+            fh.write(f"{datetime.now():%Y-%m-%d %H:%M} {folder} — {line}\n" + "".join(f"  실패: {x}\n" for x in failed)
+                     + "".join(f"  CSV 없음(장비 PC 에서 Export data 필요): {x}\n" for x in missing))
     except OSError:
         ok = False
     return 0 if ok else 1

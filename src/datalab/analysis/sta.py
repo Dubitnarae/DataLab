@@ -11,7 +11,7 @@ import re
 
 import numpy as np
 
-ANALYSIS_VERSION = "sta-1"
+ANALYSIS_VERSION = "sta-2"  # sta-2: 자동 찾기 구간 끝 넓힘·좁은 작은 피크
 
 
 def _span(T: np.ndarray, lo: float, hi: float) -> slice:
@@ -104,11 +104,12 @@ def _baseline(y: np.ndarray, lam: float, k: float = 1.5, n: int = 20) -> np.ndar
 def auto_ranges(T, dsc, exo: int = 1, endo: bool = False) -> list[tuple[float, float]]:
     """피크 구간 후보(°C). 발열(endo=True 면 흡열) 피크만, 승온 구간에서.
 
-    1 °C 간격으로 고른 곡선 − 바탕선(λ 1e5)에서 잡음의 25배 넘게 솟은 피크를 찾고, 구간 = 피크에서 반폭의 2.5배
-    (이웃 피크와는 사이 골에서 나눔). 측정 시작 80 °C·끝 30 °C 는 과도라 빼고, 반폭 80 °C 넘는 언덕·면적이 가장 큰 피크의
-    1 % 안 되는 것은 버림. 붙은 어깨(골이 작은 피크 높이의 절반 넘음)는 하나로(Proteus Complex Peak).
-    실측 31개 파일(Proteus 보고서 피크 64개): 피크 온도로 56개(88 %) 찾음, 헛잡는 것 파일당 약 0.5개, 면적은 분석자가
-    정한 구간과 끝이 달라 중앙 15 % 차이 — 사용자가 그래프로 보고 고쳐 쓰는 시작값.
+    1 °C 간격으로 고른 곡선 − 바탕선(λ 1e5)에서 잡음의 25배 넘게 솟은 피크(반폭 15 °C 이하로 좁으면 12배)를 찾고,
+    구간 = 피크에서 반폭의 2.5배(이웃 피크와는 사이 골에서 나눔). 측정 시작 80 °C·끝 30 °C 는 과도라 빼고, 반폭 80 °C 넘는
+    언덕·면적이 가장 큰 피크의 1 % 안 되는 것은 버림. 붙은 어깨(골이 작은 피크 높이의 절반 넘음)는 하나로(Proteus Complex
+    Peak). 마지막에 구간 끝을 폭의 20 %씩 바깥으로(이웃 구간과 겹치지 않게) — 반폭 2.5배는 꼬리를 잘라 면적이 10 % 작았음.
+    실측 31개 파일(Proteus 보고서 피크 64개): 피크 온도로 58개(91 %) 찾음, 헛잡는 것 파일당 약 0.6개, 면적은 분석자가
+    정한 구간과 중앙 7 % 차이 — 사용자가 그래프로 보고 고쳐 쓰는 시작값.
     """
     from scipy.signal import find_peaks, peak_widths
 
@@ -124,7 +125,8 @@ def auto_ranges(T, dsc, exo: int = 1, endo: bool = False) -> list[tuple[float, f
     r = np.interp(g, T[order], y[order])
     r = r - _baseline(r, 1e5)
     noise = float(np.median(np.abs(np.diff(r)))) * 1.4826 + 1e-12
-    pk, _ = find_peaks(r, prominence=25 * noise, width=2)
+    pk, pp = find_peaks(r, prominence=12 * noise, width=2)
+    pk = pk[(pp["prominences"] >= 25 * noise) | (pp["widths"] <= 15)]  # 좁고 작은 결정화 피크(0.6 J/g 짜리도 보고서에 있음)
     pk = pk[(g[pk] >= g[0] + 80) & (g[pk] <= g[-1] - 30)]
     if not pk.size:
         return []
@@ -143,6 +145,10 @@ def auto_ranges(T, dsc, exo: int = 1, endo: bool = False) -> list[tuple[float, f
             out[-1] = [out[-1][0], hi, p if r[p] > r[out[-1][2]] else out[-1][2]]
         else:
             out.append([lo, hi, int(p)])
+    for j, (lo, hi, p) in enumerate(out):  # 끝을 폭의 20 %씩 바깥으로(앞 구간은 이미 넓혔으니 그 끝까지만)
+        w = int(0.2 * (hi - lo))
+        out[j] = [max(0, lo - w, out[j - 1][1] if j else 0),
+                  min(r.size - 1, hi + w, out[j + 1][0] if j + 1 < len(out) else r.size - 1), p]
     areas = [float(np.trapezoid(r[lo:hi + 1] - np.linspace(r[lo], r[hi], hi - lo + 1))) for lo, hi, _ in out]
     big = max(areas, default=0.0)
     return [(float(g[lo]), float(g[hi])) for (lo, hi, _), a in zip(out, areas) if hi - lo >= 3 and a > 0 and a >= 0.01 * big]
@@ -191,3 +197,22 @@ def summarize(d, peaks: list[dict]) -> dict:
         row.update({"무게 변화 (%)": mc["무게 변화 (%)"], "무게 끝 (%)": mc["무게 끝 (%)"]})
     row["해석 버전"] = ANALYSIS_VERSION
     return row
+
+
+R_GAS = 8.314462618  # J/(mol·K)
+
+
+def kissinger(rates, tp_celsius) -> dict:
+    """Kissinger: ln(β/Tp²) = −Ea/(R·Tp) + C 직선 맞춤 → 활성화 에너지 Ea(kJ/mol). rates = 승온 속도 β(K/min),
+    tp = 같은 피크의 온도(°C). 서로 다른 승온 속도 3개 이상이 있어야 함(없으면 ValueError)."""
+    b = np.asarray(rates, float)
+    tp = np.asarray(tp_celsius, float) + 273.15
+    if b.size != tp.size or np.unique(b).size < 3:
+        raise ValueError("승온 속도가 서로 다른 측정이 3개 이상 있어야 합니다")
+    if np.ptp(tp) == 0:
+        raise ValueError("피크 온도가 모두 같아 직선을 맞출 수 없습니다")
+    x, y = 1 / tp, np.log(b / tp ** 2)
+    slope, icpt = np.polyfit(x, y, 1)
+    fit = slope * x + icpt
+    r2 = 1 - float(np.sum((y - fit) ** 2)) / float(np.sum((y - y.mean()) ** 2) or 1)
+    return {"Ea (kJ/mol)": -slope * R_GAS / 1000, "R²": r2, "n": int(b.size), "1/Tp (1/K)": x, "ln(β/Tp²)": y}
