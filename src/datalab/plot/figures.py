@@ -266,6 +266,42 @@ def draw_xrd(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]],
     return panels
 
 
+def draw_sta(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]], ylabel: str,
+             layout: str = "한 그래프", tg: list | None = None, peaks: list | None = None, exo: int = 0) -> list:
+    """items: (표시명, 온도, 신호, 선 모양). tg: 시료별 (온도, 무게 %) 또는 None — 있으면 패널 오른쪽 Y축에 같은 색 파선.
+    peaks: 시료별 [(구간 시작, 끝, 피크 온도)] — 기준선(직선)·면적 빗금·피크 온도 글. exo: ±1 이면 「↑ exo」 표시."""
+    panels, axs = _panels(fig, items, layout)
+    lines = [_plot(ax, name, x, y, kw, k) for k, ((name, x, y, kw), ax) in enumerate(zip(items, axs))]
+    for (_, x, y, _), ax, ln, pk in zip(items, axs, lines, peaks or [()] * len(items)):
+        c = ln.get_color()
+        for x0, x1, xp in pk:
+            m = (x >= x0) & (x <= x1)
+            xs, ys = x[m], y[m]
+            if xs.size < 2:
+                continue
+            base = ys[0] + (ys[-1] - ys[0]) * (xs - xs[0]) / (xs[-1] - xs[0])
+            ax.plot(xs[[0, -1]], ys[[0, -1]], color=c, lw=0.6)
+            ax.fill_between(xs, ys, base, color=c, alpha=0.2, lw=0)
+            ax.annotate(f"{xp:.1f} °C", (xp, float(np.interp(xp, xs, ys))), textcoords="offset points",
+                        xytext=(0, 4), ha="center", fontsize="x-small", color=c)
+    _labels(panels, "Temperature (°C)", ylabel, layout == STACK)
+    twins = {}
+    for (name, *_), ax, ln, t in zip(items, axs, lines, tg or [None] * len(items)):
+        if t is None:
+            continue
+        p = getattr(ax, "dl_parent", ax)
+        if p not in twins:
+            twins[p] = p.twinx()
+            twins[p].dl_parent = p
+            twins[p].set_ylabel("TG (%)")
+        twins[p].plot(t[0], t[1], color=ln.get_color(), ls="--", lw=ln.get_linewidth() * 0.8, label="_" + name)
+    _hide_empty(panels, axs)
+    if exo and panels and panels[0].axison:
+        panels[0].text(0.02, 0.97, "↑ exo" if exo > 0 else "↓ exo", transform=panels[0].transAxes, va="top",
+                       fontsize="small")
+    return panels
+
+
 def save(fig: Figure, path: str | Path) -> Path:
     """PNG·TIF 600 dpi, SVG·PDF 벡터."""
     path = Path(path)

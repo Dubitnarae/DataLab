@@ -73,7 +73,7 @@ def _copy_table(t: QTableWidget) -> str:
 
 class _Tab(QWidget):
     """대상 시료 고르기 + 그림 하나 + 결과 표. kinds: 고를 수 있는 시료 종류."""
-    kinds = ("VSM", "XRD")
+    kinds = ("VSM", "XRD", "STA")
 
     def __init__(self, mw):
         super().__init__()
@@ -150,6 +150,8 @@ class _Tab(QWidget):
             self.canvas.draw()
 
     def _labels(self, it):
+        if it["kind"] == "STA":
+            return "Temperature (°C)", "DSC (mW/mg)" if it["data"].dsc is not None else "TG (%)"
         return ("H (" + it["data"].h_unit + ")", "M (" + it["data"].m_unit + ")") if it["kind"] == "VSM" \
             else ("2θ (°)", "Intensity (counts)")
 
@@ -710,6 +712,10 @@ class SheetTab(_Tab):
         if it["kind"] == "VSM":
             data = dataclasses.replace(d, h=x, m=new, m_err=None, device={}, sample_id=name)
             item = {"kind": "VSM", "name": name, "data": data, "derived": True}
+        elif it["kind"] == "STA":  # 온도(x)는 원본 그대로, 신호만 바꿈
+            key = "dsc" if d.dsc is not None else "mass"
+            item = {"kind": "STA", "name": name, "derived": True,
+                    "data": dataclasses.replace(d, **{key: new}, sample_id=name, meta=dict(d.meta))}
         else:
             data = dataclasses.replace(d, two_theta=x, counts=new, sample_name=name)
             item = {"kind": "XRD", "name": name, "data": data, "derived": True}

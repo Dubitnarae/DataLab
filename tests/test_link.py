@@ -62,6 +62,7 @@ def test_psa_overlay_and_links(qtbot, tmp_path, monkeypatch):
     assert tab.show_psa(lib) is None  # 눈금이 없으면 안 엶
     tab.photos[0]["result"]["scale"]["um_per_px"] = 0.25
     dlg = tab.show_psa(lib)
+    qtbot.addWidget(dlg)  # 테스트가 끝나면 닫음(남아 있으면 마지막까지 화면에 뜸)
     texts = [dlg.list.item(i).text() for i in range(dlg.list.count())]
     assert sum(t.startswith("★") for t in texts) == 2 and texts[2].startswith("Ni")
     assert dlg.checked() == []  # 후보는 제안만
@@ -78,4 +79,5 @@ def test_psa_overlay_and_links(qtbot, tmp_path, monkeypatch):
     assert other.psa_links("E260812") == saved
     other.close()
     again = tab.show_psa(tmp_path / "gone.json")  # PSA 목록이 없어도 저장해 둔 연결은 그림
+    qtbot.addWidget(again)
     assert again.checked() == list(saved) and "못 읽었습니다" in again.info.text()

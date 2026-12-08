@@ -4,19 +4,23 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from datalab.io.sta import StaData, is_sta, read_sta
 from datalab.io.vsm import UnsupportedVsmFile, VsmData, read_vsm
 
-__all__ = ["load_any", "VsmData", "UnsupportedVsmFile", "read_vsm"]
+__all__ = ["load_any", "VsmData", "UnsupportedVsmFile", "read_vsm", "StaData", "read_sta"]
 
 
 def load_any(path: str | Path) -> tuple[str, object]:
-    """("VSM", VsmData) 또는 ("XRD", xrdcheck Pattern). 둘 다 아니면 ValueError.
+    """("VSM", VsmData), ("XRD", xrdcheck Pattern) 또는 ("STA", StaData). 모두 아니면 ValueError.
 
-    순서: VSM 장비 형식 → XRD 전용 형식(.xrdml·.rasx) → XRD 읽기 → H에 음수가 있는 숫자 2열(VSM).
+    순서: NETZSCH STA CSV → VSM 장비 형식 → XRD 전용 형식(.xrdml·.rasx) → XRD 읽기 → H에 음수가 있는 숫자 2열(VSM).
+    STA 가 맨 앞: 온도가 모두 양수라 그냥 두면 XRD 숫자 열로 잘못 읽힘.
     """
     from xrdcheck.io import load_pattern
 
     path = Path(path)
+    if is_sta(path):
+        return "STA", read_sta(path)
     try:
         return "VSM", read_vsm(path, allow_generic=False)
     except UnsupportedVsmFile:

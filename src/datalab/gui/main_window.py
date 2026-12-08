@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox,
 from datalab import __author__, __version__
 from datalab import db, updater
 from datalab.analysis import process as proc_an
+from datalab.analysis import sta as sta_an
 from datalab.analysis import vsm as vsm_an
 from datalab.analysis import xrd as xrd_an
 from datalab.io import load_any
@@ -52,7 +53,7 @@ class MainWindow(QMainWindow):
 
         # 왼쪽: 종류 + 시료 목록(체크한 것만 겹쳐 그림)
         self.mode = QComboBox()
-        self.mode.addItems(["VSM", "XRD"])
+        self.mode.addItems(["VSM", "XRD", "STA"])
         self.mode.currentTextChanged.connect(self._reset_axes)  # VSM·XRD 축 범위가 전혀 달라 종류를 바꾸면 비운다
         self.mode.currentTextChanged.connect(self._fill_list)
         self.list = QListWidget()
@@ -118,9 +119,20 @@ class MainWindow(QMainWindow):
         self.wf_mode.setToolTip("일정 간격: 시료마다 같은 높이씩. 누적: 앞 곡선 꼭대기 위로(겹치지 않게, Origin Offset Cumulative)")
         self.norm = QCheckBox("최댓값 1로 정규화")
         self.norm.setChecked(True)
+        self.sta_y = QComboBox()
+        self.sta_y.addItems(["DSC + TG", "DSC", "TG", "DTG"])
+        self.sta_y.setToolTip("DSC + TG: 무게(%)를 같은 색 파선으로 오른쪽 Y축에. DTG: 무게를 시간으로 미분(%/min)")
+        self.sta_ranges = QLineEdit()
+        self.sta_ranges.setPlaceholderText("예: 400-463, 522-567")
+        self.sta_ranges.setToolTip("목록에서 고른 시료의 DSC 피크 적분 구간(°C, 쉼표로 여러 개). 양 끝을 잇는 직선이 기준선"
+                                   "(NETZSCH Proteus Complex Peak 과 같음). 그래프 툴바 좌표로 끝 온도를 읽으세요.")
+        self.sta_ranges.editingFinished.connect(lambda: self._set_ranges(self._selected_items()))
+        sta_all = QPushButton("체크한 시료 모두에")
+        sta_all.setToolTip("이 구간을 체크한 시료 모두에 넣음")
+        sta_all.clicked.connect(lambda: self._set_ranges(self.checked()))
         self.err = QCheckBox("오차 막대(XRD √counts · VSM 셋째 열)")
         self.err.setToolTip("XRD는 계수 통계 오차 √counts, VSM은 숫자 3열 텍스트의 셋째 열이 있을 때만")
-        for w in (self.style, self.font, self.h_unit, self.layout_box, self.vsm_y, self.wf_mode):
+        for w in (self.style, self.font, self.h_unit, self.layout_box, self.vsm_y, self.wf_mode, self.sta_y):
             w.currentTextChanged.connect(lambda _: self.redraw())
         for w in (self.inset, self.norm, self.bw, self.bg, self.err):
             w.toggled.connect(lambda _: self.redraw())
@@ -143,6 +155,10 @@ class MainWindow(QMainWindow):
         form.addRow(theme.section("XRD"))
         form.addRow(self.norm)
         form.addRow("세로 띄우기(waterfall)", self._row(self.wf, self.wf_mode))
+        form.addRow(theme.section("STA (DSC·TG)"))
+        form.addRow("세로축", self.sta_y)
+        form.addRow("피크 구간 (°C)", self.sta_ranges)
+        form.addRow("", sta_all)
         edit = QFormLayout()
         self._edit_panel(edit)
         self.table = QTableWidget()
@@ -395,6 +411,7 @@ class MainWindow(QMainWindow):
         return {"datalab_template": 1, "mode": self.mode.currentText(), "style": self.style.currentText(),
                 "font": self.font.currentText(), "bw": self.bw.isChecked(), "layout": self.layout_box.currentText(), "inset": self.inset.isChecked(),
                 "inset_w": self.inset_w.value(), "h_unit": self.h_unit.currentText(), "vsm_y": self.vsm_y.currentText(), "smooth": self.smooth.value(),
+                "sta_y": self.sta_y.currentText(),
                 "norm": self.norm.isChecked(), "wf": self.wf.value(), "wf_mode": self.wf_mode.currentText(), "err": self.err.isChecked(),
                 "legend": o["legend"], "y2title": o["y2title"], "legend_rev": o["legend_rev"],
                 "axes": {a: {k: o[a + k] for k in ("min", "max", "step", "log", "title")} for a in "xy"},
@@ -408,11 +425,12 @@ class MainWindow(QMainWindow):
             raise ValueError("DataLab 그래프 템플릿 파일이 아닙니다.")
         self._hold = True
         try:
-            if t.get("mode") in ("VSM", "XRD"):
+            if t.get("mode") in ("VSM", "XRD", "STA"):
                 self.mode.setCurrentText(t["mode"])  # 축 값을 비우므로 먼저
             for box, key, opts in ((self.style, "style", figures.STYLES), (self.font, "font", figures.FONTS),
                                    (self.layout_box, "layout", figures.LAYOUTS),
                                    (self.h_unit, "h_unit", ("Oe", "kA/m")), (self.vsm_y, "vsm_y", ("M", "dM/dH")),
+                                   (self.sta_y, "sta_y", ("DSC + TG", "DSC", "TG", "DTG")),
                                    (self.wf_mode, "wf_mode", figures.OFFSET_MODES)):
                 if t.get(key) in opts:
                     box.setCurrentText(t[key])
@@ -524,6 +542,18 @@ class MainWindow(QMainWindow):
         for w in widgets:
             w.blockSignals(False)
         self.color_btn.setStyleSheet(f"background:{st['color']}" if st.get("color") else "")
+        self.sta_ranges.setText(sta_an.format_ranges(sel[0].get("sta_ranges", [])) if sel else "")
+
+    def _set_ranges(self, items: list[dict]):
+        """피크 구간 칸 값을 시료들에 넣는다(STA 시료만)."""
+        items = [it for it in items if it["kind"] == "STA"]
+        if not items:
+            self.status.setText("피크 구간을 넣을 STA 시료를 목록에서 고르거나 체크하세요.")
+            return
+        r = sta_an.parse_ranges(self.sta_ranges.text())
+        for it in items:
+            it["sta_ranges"] = list(r)
+        self.redraw()
 
     def _pick_color(self):
         sel = self._selected_items()
@@ -647,6 +677,9 @@ class MainWindow(QMainWindow):
                     res = {k: (r[k], u) for k, u in units.items()}
                     args = (d.path, "VSM", it["name"], res, vsm_an.ANALYSIS_VERSION, None,
                             d.file_format, {**d.meta, "device": d.device})
+                elif it["kind"] == "STA":
+                    args = (d.path, "STA", it["name"], self._sta_results(it), sta_an.ANALYSIS_VERSION,
+                            d.meta.get("DATE/TIME"), d.meta.get("INSTRUMENT"), dict(d.meta))
                 else:
                     from datalab import xrd_auto
                     args = list(xrd_auto.measurement(d.source_path, d, it["xrd_result"]))
@@ -690,7 +723,7 @@ class MainWindow(QMainWindow):
                 li.setFlags(li.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEditable)
                 li.setCheckState(Qt.CheckState.Checked if it.get("checked", True) else Qt.CheckState.Unchecked)
                 li.setData(Qt.ItemDataRole.UserRole, n)  # dict는 Qt 변환으로 복사되므로 번호만
-                li.setToolTip(str(it["data"].path if it["kind"] == "VSM" else it["data"].source_path))
+                li.setToolTip(str(it["data"].source_path if it["kind"] == "XRD" else it["data"].path))
                 self.list.addItem(li)
         self.list.blockSignals(False)
         self.redraw()
@@ -729,6 +762,8 @@ class MainWindow(QMainWindow):
         fig = figures.new_figure(self.style.currentText())
         if self.mode.currentText() == "VSM":
             rows, panels = self._draw_vsm(fig, sel, layout)
+        elif self.mode.currentText() == "STA":
+            rows, panels = self._draw_sta(fig, sel, layout)
         else:
             items = []
             for it in sel:
@@ -749,6 +784,8 @@ class MainWindow(QMainWindow):
         d = it["data"]
         if it["kind"] == "VSM":
             return d.h, d.m, getattr(d, "m_err", None)
+        if it["kind"] == "STA":
+            return d.temp, d.dsc if d.dsc is not None else d.mass, None
         return d.two_theta, d.counts, np.sqrt(np.clip(d.counts, 0, None))
 
     def xy(self, it: dict):
@@ -803,6 +840,73 @@ class MainWindow(QMainWindow):
         m_label = f"dM/dH ({mu}/{h_label[3:-1]})" if deriv else f"M ({mu})"
         panels = figures.draw_vsm(fig, data, h_label, m_label, self.inset.isChecked() and not deriv,
                                   self.inset_w.value() * (k if u and u.h_unit == "Oe" else 1) or None, layout)
+        return rows, panels
+
+    def _sta_peaks(self, it: dict) -> list[dict]:
+        """시료의 피크 구간마다 dsc_peak 결과(데이터 처리 적용 뒤 값). 못 잰 구간은 {"오류": ...}."""
+        d = it["data"]
+        if d.dsc is None:
+            return []
+        x, y, _ = self.xy(it)
+        t = np.interp(x, d.temp, d.time_min) if it.get("proc") else d.time_min  # 처리로 점이 빠지면 시간도 맞춤(승온 구간 기준)
+        out = []
+        for lo, hi in it.get("sta_ranges", []):
+            try:
+                out.append(sta_an.dsc_peak(x, t, y, lo, hi, d.exo))
+            except ValueError as e:
+                out.append({"오류": str(e)})
+        return out
+
+    def _sta_results(self, it: dict) -> dict:
+        """DB 저장용 {키: (값, 단위)}."""
+        d, res = it["data"], {}
+        for n, p in enumerate((p for p in self._sta_peaks(it) if "오류" not in p), 1):
+            res.update({f"peak{n}_T": (p["피크 (°C)"], "°C"), f"peak{n}_onset": (p["개시 (°C)"], "°C"),
+                        f"peak{n}_area": (p["면적 (J/g)"], "J/g"), f"peak{n}_from": (p["구간 시작 (°C)"], "°C"),
+                        f"peak{n}_to": (p["구간 끝 (°C)"], "°C")})
+        if d.mass is not None:
+            res["mass_change"] = (sta_an.mass_change(d.temp, d.mass)["무게 변화 (%)"], "%")
+        return res
+
+    def _draw_sta(self, fig, sel: list[dict], layout: str) -> tuple[list[dict], list]:
+        mode = self.sta_y.currentText()
+        data, tg, peaks, rows = [], [], [], []
+        for it in sel:
+            d = it["data"]
+            kw = it.get("style", {})
+            pk = self._sta_peaks(it)
+            if mode == "TG" or d.dsc is None and mode != "DTG":
+                data.append((it["name"], d.temp, d.mass if d.mass is not None else d.dsc, kw))
+            elif mode == "DTG":
+                data.append((it["name"], d.temp, sta_an.dtg(d.time_min, d.mass) if d.mass is not None else d.dsc * 0, kw))
+            else:
+                x, y, _ = self.xy(it)
+                data.append((it["name"], x, y, kw))
+            show_pk = mode in ("DSC", "DSC + TG") and d.dsc is not None
+            peaks.append([(p["구간 시작 (°C)"], p["구간 끝 (°C)"], p["피크 (°C)"]) for p in pk if "오류" not in p] if show_pk else [])
+            tg.append((d.temp, d.mass) if mode == "DSC + TG" and d.mass is not None and d.dsc is not None else None)
+            m0 = d.sample_mass_mg
+            row = {"장비": d.meta.get("INSTRUMENT", ""), "측정 시각": d.meta.get("DATE/TIME", ""),
+                   "시료 질량 (mg)": m0, "승온 속도 (K/min)": d.meta.get("RATE_K_MIN"),
+                   "구간 (Proteus)": d.meta.get("RANGE", ""), "발열 방향": "위(+)" if d.exo > 0 else "아래(−)"}
+            for n, p in enumerate(pk, 1):
+                if "오류" in p:
+                    row[f"피크{n}"] = p["오류"]
+                    continue
+                row.update({f"피크{n} 구간 (°C)": f"{p['구간 시작 (°C)']:.1f}~{p['구간 끝 (°C)']:.1f}",
+                            f"피크{n} 온도 (°C)": p["피크 (°C)"], f"피크{n} 개시 (°C)": p["개시 (°C)"],
+                            f"피크{n} 면적 (J/g)": p["면적 (J/g)"], f"피크{n} 높이 (mW/mg)": p["높이 (mW/mg)"],
+                            f"피크{n} 종류": p["종류"]})
+            if d.mass is not None:
+                mc = sta_an.mass_change(d.temp, d.mass)
+                row.update({"무게 변화 (%)": mc["무게 변화 (%)"], "무게 끝 (%)": mc["무게 끝 (%)"]})
+            if it.get("proc"):
+                row["데이터 처리"] = proc_an.describe(it["proc"])
+            row["해석 버전"] = sta_an.ANALYSIS_VERSION
+            rows.append(row)
+        ylabel = {"TG": "TG (%)", "DTG": "DTG (%/min)"}.get(mode, "DSC (mW/mg)")
+        exo = sel[0]["data"].exo if sel and mode in ("DSC", "DSC + TG") else 0
+        panels = figures.draw_sta(fig, data, ylabel, layout, tg, peaks, exo)
         return rows, panels
 
     def _show_table(self, sel: list[dict], rows: list[dict]):
@@ -891,7 +995,7 @@ class MainWindow(QMainWindow):
     def show_about(self):
         cfg = updater.load_config(updater.config_dir())
         QMessageBox.about(self, "정보", f"<b>{APP_TITLE}</b> v{__version__}<br>개발자: {__author__}<br><br>"
-                          "VSM·XRD 해석과 논문·PPT용 그래프, SEM 입자 측정, 측정 이력 DB"
+                          "VSM·XRD·STA(DSC·TG) 해석과 논문·PPT용 그래프, SEM 입자 측정, 측정 이력 DB"
                           f"<br><br>업데이트 출처: {updater.source_label(cfg)}")
 
     def check_updates(self, silent: bool = False):

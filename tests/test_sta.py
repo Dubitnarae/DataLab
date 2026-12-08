@@ -1,0 +1,102 @@
+"""STA(DSC·TG): NETZSCH CSV 읽기, Proteus 방식 피크 면적·개시, 그래프 탭 STA 모드."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from datalab.analysis import sta as sta_an
+from datalab.io import load_any
+from datalab.io.sta import read_sta
+
+REAL = Path(__file__).parent.parent / "samples" / "sta"
+
+
+def netzsch(tmp_path, name="s1", dsc_unit="(mW/mg)", mass_col="Mass/%", exo="+1", mass_mg=10.0):
+    """합성 NETZSCH CSV: 20 K/min, 300~700 °C, 520 °C 가우스 발열 피크(면적 50 J/g) + 기울어진 바탕, 무게 2 % 감소."""
+    T = np.arange(300, 700, 0.2)
+    t = (T - 300) / 20  # min
+    sig = 8.0  # °C
+    peak = 50 / (sig / 20 * 60 * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((T - 520) / sig) ** 2)  # ∫ dt[s] = 50
+    dsc = (0.5 + 0.001 * (T - 300) + peak) * (1 if exo == "+1" else -1)
+    if dsc_unit == "mW":
+        dsc = dsc * mass_mg
+    mass = 100 - 2 * (T - 300) / 400
+    if mass_col.endswith("mg"):
+        mass = (mass - 100) / 100 * mass_mg
+    head = (f"#EXPORTTYPE:,DATA ALL\n#FORMAT:,NETZSCH5\n#DECIMAL:,POINT\n#SEPARATOR:,COMMA\n#MTYPE:,DSC\n"
+            f"#INSTRUMENT:,NETZSCH STA 449F5\n#SAMPLE:,{name}\n#SAMPLE MASS /mg:,{mass_mg}\n#EXO:,{exo}\n"
+            f"#RANGE:,300°C/20.0(K/min)/700°C\n\n##Temp./°C,Time/min,DSC/{dsc_unit},{mass_col},Sensit./(uV/mW)\n")
+    p = tmp_path / f"ExpDat_{name}.csv"
+    p.write_bytes((head + "\n".join(f"{a:.4f},{b:.5f},{c:.6e},{d:.5f},1.0" for a, b, c, d in zip(T, t, dsc, mass)))
+                  .encode("cp949"))
+    return p
+
+
+def test_read_and_detect(tmp_path):
+    p = netzsch(tmp_path)
+    kind, d = load_any(p)  # XRD 숫자 열로 잘못 읽히면 안 됨
+    assert kind == "STA" and d.sample_id == "s1" and d.sample_mass_mg == 10.0 and d.meta["RATE_K_MIN"] == "20.0"
+    assert d.temp[0] == 300 and d.mass[0] == pytest.approx(100)
+
+
+@pytest.mark.parametrize("unit,col", [("mW", "Mass/%"), ("(mW/mg)", "Mass loss/mg")])
+def test_units_normalized(tmp_path, unit, col):
+    a, b = read_sta(netzsch(tmp_path, "a")), read_sta(netzsch(tmp_path, "b", unit, col))
+    assert np.allclose(a.dsc, b.dsc, rtol=1e-5) and np.allclose(a.mass, b.mass, atol=1e-4)
+
+
+@pytest.mark.parametrize("exo", ["+1", "-1"])
+def test_peak_area_onset(tmp_path, exo):
+    d = read_sta(netzsch(tmp_path, exo=exo))
+    r = sta_an.dsc_peak(d.temp, d.time_min, d.dsc, 470, 570, d.exo)
+    assert r["피크 (°C)"] == pytest.approx(520, abs=0.3)
+    assert r["면적 (J/g)"] == pytest.approx(50, rel=0.01) and r["종류"] == "발열"  # EXO -1 이면 곡선은 아래로지만 발열
+    assert r["개시 (°C)"] == pytest.approx(520 - 2 * 8, abs=1.5)  # 가우스 변곡점(중심 − σ) 접선이 바닥과 만나는 곳 = 중심 − 2σ
+
+
+def test_ranges_and_mass():
+    assert sta_an.parse_ranges("400-463, 522~567 ,x") == [(400, 463), (522, 567)]
+    assert sta_an.format_ranges([(400, 463.5)]) == "400-463.5"
+    T = np.linspace(0, 100, 101)
+    assert sta_an.mass_change(T, 100 - T / 10)["무게 변화 (%)"] == pytest.approx(-9.6)  # 끝 5점 평균
+    with pytest.raises(ValueError):
+        sta_an.dsc_peak(T, T, T, 200, 300)
+
+
+@pytest.mark.skipif(not (REAL / "ref.json").exists(), reason="실측 STA 파일 없음(samples/sta, 커밋 안 함)")
+def test_real_vs_proteus():
+    """실측 CSV 를 Proteus 보고서(PDF)와 같은 구간(그림에서 읽은 값)으로 재서 비교."""
+    for ref in json.loads((REAL / "ref.json").read_text(encoding="utf-8")):
+        d = read_sta(REAL / ref["file"])
+        for lo, hi, peak, onset, area in ref["peaks"]:
+            r = sta_an.dsc_peak(d.temp, d.time_min, d.dsc, lo, hi, d.exo)
+            assert r["피크 (°C)"] == pytest.approx(peak, abs=0.5), ref["file"]
+            assert r["개시 (°C)"] == pytest.approx(onset, abs=2), ref["file"]
+            assert r["면적 (J/g)"] == pytest.approx(area, rel=0.03), ref["file"]
+
+
+def test_gui_sta(qtbot, tmp_path):
+    from datalab.gui.main_window import MainWindow
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.db_root = tmp_path / "db"
+    w.open_paths([str(netzsch(tmp_path, "a")), str(netzsch(tmp_path, "b", exo="-1"))])
+    assert w.mode.currentText() == "STA" and w.list.count() == 2
+    w.sta_ranges.setText("470-570")
+    w._set_ranges(w.checked())
+    keys = [w.table.verticalHeaderItem(i).text() for i in range(w.table.rowCount())]
+    vals = {k: (w.table.item(i, 0).text(), w.table.item(i, 1).text()) for i, k in enumerate(keys)}
+    assert float(vals["피크1 면적 (J/g)"][0]) == pytest.approx(50, rel=0.01)
+    assert float(vals["피크1 면적 (J/g)"][1]) == pytest.approx(50, rel=0.01)
+    assert float(vals["무게 변화 (%)"][0]) == pytest.approx(-2, abs=0.05)
+    for mode in ("DSC", "TG", "DTG", "DSC + TG"):
+        w.sta_y.setCurrentText(mode)
+        assert w.fig.axes
+    w.list.setCurrentRow(0)
+    assert w.sta_ranges.text() == "470-570"
+    assert w.save_to_db() == (2, 0)
+    w.sheet_tab.refresh()  # 다른 탭도 STA 시료를 고를 수 있음
+    assert w.sheet_tab.target.count() == 2
