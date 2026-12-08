@@ -130,7 +130,13 @@ class MainWindow(QMainWindow):
         sta_all = QPushButton("체크한 시료 모두에")
         sta_all.setToolTip("이 구간을 체크한 시료 모두에 넣음")
         sta_all.clicked.connect(lambda: self._set_ranges(self.checked()))
-        self.err = QCheckBox("오차 막대(XRD √counts · VSM 셋째 열)")
+        self.sta_dir = QComboBox()
+        self.sta_dir.addItems(["발열", "흡열"])
+        sta_auto = QPushButton("자동 찾기")
+        sta_auto.setToolTip("체크한 시료마다 피크 구간 후보를 찾아 넣음(그래프 빗금을 보고 칸에서 고치세요). "
+                            "실측 보고서 피크의 약 90 %를 찾고, 헛잡는 것은 파일당 0.5개 안팎. 흡열은 녹음 등")
+        sta_auto.clicked.connect(lambda: self.auto_ranges(self.checked()))
+        self.err =QCheckBox("오차 막대(XRD √counts · VSM 셋째 열)")
         self.err.setToolTip("XRD는 계수 통계 오차 √counts, VSM은 숫자 3열 텍스트의 셋째 열이 있을 때만")
         for w in (self.style, self.font, self.h_unit, self.layout_box, self.vsm_y, self.wf_mode, self.sta_y):
             w.currentTextChanged.connect(lambda _: self.redraw())
@@ -162,6 +168,7 @@ class MainWindow(QMainWindow):
         form.addRow("세로축", self.sta_y)
         form.addRow("피크 구간 (°C)", self.sta_ranges)
         form.addRow("", sta_all)
+        form.addRow("피크 자동 찾기", self._row(self.sta_dir, sta_auto))
         self._opt_form = form
         self._mode_rows = {"VSM": range(start, vsm_end), "XRD": range(vsm_end, xrd_end),
                            "STA": range(xrd_end, form.rowCount())}
@@ -568,6 +575,24 @@ class MainWindow(QMainWindow):
         for it in items:
             it["sta_ranges"] = list(r)
         self.redraw()
+
+    def auto_ranges(self, items: list[dict]) -> int:
+        """시료마다 피크 구간 후보를 찾아 넣는다(데이터 처리 적용 뒤 곡선). 돌려줌: 찾은 구간 수."""
+        items = [it for it in items if it["kind"] == "STA" and it["data"].dsc is not None]
+        if not items:
+            self.status.setText("자동 찾기: 체크한 STA 시료(DSC 있는 것)가 없습니다.")
+            return 0
+        endo = self.sta_dir.currentText() == "흡열"
+        n = 0
+        for it in items:
+            x, y, _ = self.xy(it)
+            it["sta_ranges"] = sta_an.auto_ranges(x, y, it["data"].exo, endo)
+            n += len(it["sta_ranges"])
+        self._load_line()  # 고른 시료의 구간 칸도 새 값으로
+        self.redraw()
+        self.status.setText(f"자동 찾기({self.sta_dir.currentText()}): {len(items)}개 시료에 구간 {n}개 — "
+                            "그래프 빗금을 보고 필요하면 「피크 구간」 칸에서 고치세요")
+        return n
 
     def _pick_color(self):
         sel = self._selected_items()

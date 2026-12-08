@@ -116,3 +116,56 @@ def test_peak_labels_staggered():
     ax = figures.draw_sta(fig, [("a", x, y, {})], "DSC", peaks=[[(530, 541, 537), (541, 552, 545), (640, 660, 650)]])[0]
     offs = sorted(t.xyann[1] for t in ax.texts if t.get_text().endswith("°C"))
     assert offs == [4, 4, 15]
+
+
+def _curve():
+    """휘어진 바탕 + 시작 과도 + 발열 피크 2개(420·600 °C) + 흡열 1개(680 °C), 잡음."""
+    rng = np.random.default_rng(1)
+    T = np.arange(200, 800, 0.25)
+    g = lambda c, s, a: a * np.exp(-0.5 * ((T - c) / s) ** 2)  # noqa: E731
+    y = (0.5 + 4e-6 * (T - 200) ** 2 + 0.8 * (1 - np.exp(-(T - 200) / 15)) + g(420, 6, 0.6) + g(600, 10, 1.0)
+         - g(680, 5, 0.5) + rng.normal(0, 0.002, T.size))
+    return T, y
+
+
+def test_auto_ranges_synthetic():
+    T, y = _curve()
+    exo = sta_an.auto_ranges(T, y, 1)
+    assert len(exo) == 2
+    for (lo, hi), c in zip(exo, (420, 600)):
+        assert lo < c - 10 and hi > c + 10
+        assert sta_an.dsc_peak(T, (T - 200) / 20, y, lo, hi)["피크 (°C)"] == pytest.approx(c, abs=1)
+    endo = sta_an.auto_ranges(T, y, 1, endo=True)
+    assert len(endo) == 1 and endo[0][0] < 670 < 690 < endo[0][1]
+    assert sta_an.auto_ranges(T, -y, -1) == exo  # EXO -1 파일(발열이 아래)도 같은 구간
+    assert sta_an.auto_ranges(T[:100], y[:100]) == []  # 너무 짧으면 안 찾음
+
+
+@pytest.mark.skipif(not (REAL / "ref_auto.json").exists(), reason="실측 STA 파일 없음(samples/sta, 커밋 안 함)")
+def test_auto_ranges_vs_proteus():
+    """실측 파일: Proteus 보고서 피크(온도 ±4 °C)를 85 % 넘게 찾고, 헛잡는 것은 파일당 평균 0.8개 이하."""
+    refs = json.loads((REAL / "ref_auto.json").read_text(encoding="utf-8"))
+    hit = total = extra = 0
+    for ref in refs:
+        d = read_sta(REAL / ref["file"])
+        got = [sta_an.dsc_peak(d.temp, d.time_min, d.dsc, lo, hi, d.exo)["피크 (°C)"]
+               for lo, hi in sta_an.auto_ranges(d.temp, d.dsc, d.exo)]
+        hit += sum(any(abs(w - x) <= 4 for x in got) for w in ref["peaks"])
+        total += len(ref["peaks"])
+        extra += sum(not any(abs(w - x) <= 4 for w in ref["peaks"]) for x in got)
+    assert hit / total > 0.85 and extra / len(refs) <= 0.8, (hit, total, extra)
+
+
+def test_gui_auto_ranges(qtbot, tmp_path):
+    from datalab.gui.main_window import MainWindow
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.open_paths([str(netzsch(tmp_path, "a"))])
+    assert w.auto_ranges(w.checked()) == 1
+    lo, hi = w.items[0]["sta_ranges"][0]
+    assert lo < 510 and hi > 530
+    w.list.setCurrentRow(0)
+    assert w.sta_ranges.text() == sta_an.format_ranges(w.items[0]["sta_ranges"])
+    keys = [w.table.verticalHeaderItem(i).text() for i in range(w.table.rowCount())]
+    assert float(w.table.item(keys.index("피크1 면적 (J/g)"), 0).text()) == pytest.approx(50, rel=0.05)  # 자동 구간(반폭 2.5배) 끝의 꼬리만큼 조금 작음

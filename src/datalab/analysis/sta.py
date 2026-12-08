@@ -82,3 +82,68 @@ def dtg(t_min, mass, n: int = 15) -> np.ndarray:
     """DTG(%/min): 무게를 n점 이동평균한 뒤 시간으로 미분."""
     return np.gradient(_smooth(np.asarray(mass, float), n), np.asarray(t_min, float))
 
+
+def _baseline(y: np.ndarray, lam: float, k: float = 1.5, n: int = 20) -> np.ndarray:
+    """매끄러운 바탕선(Whittaker 평활 + 양쪽 피크 무게 낮추기). 위·아래 피크를 다 비켜 가서, 흡열 골이 바탕선을 끌어내려
+    옆이 가짜 발열 피크로 보이는 일이 없음(한쪽만 보는 ALS 는 그랬음)."""
+    from scipy import sparse
+    from scipy.sparse.linalg import spsolve
+
+    L = y.size
+    D = sparse.diags([1.0, -2.0, 1.0], [0, -1, -2], shape=(L, L - 2))
+    DD = lam * D.dot(D.T)
+    w = np.ones(L)
+    for _ in range(n):
+        z = spsolve((sparse.spdiags(w, 0, L, L) + DD).tocsc(), w * y)
+        d = y - z
+        s = float(np.median(np.abs(d - np.median(d)))) * 1.4826 + 1e-12
+        w = 1 / (1 + np.exp(np.clip(2 * (np.abs(d) - k * s) / s, -50, 50)))
+    return z
+
+
+def auto_ranges(T, dsc, exo: int = 1, endo: bool = False) -> list[tuple[float, float]]:
+    """피크 구간 후보(°C). 발열(endo=True 면 흡열) 피크만, 승온 구간에서.
+
+    1 °C 간격으로 고른 곡선 − 바탕선(λ 1e5)에서 잡음의 25배 넘게 솟은 피크를 찾고, 구간 = 피크에서 반폭의 2.5배
+    (이웃 피크와는 사이 골에서 나눔). 측정 시작 80 °C·끝 30 °C 는 과도라 빼고, 반폭 80 °C 넘는 언덕·면적이 가장 큰 피크의
+    1 % 안 되는 것은 버림. 붙은 어깨(골이 작은 피크 높이의 절반 넘음)는 하나로(Proteus Complex Peak).
+    실측 31개 파일(Proteus 보고서 피크 64개): 피크 온도로 56개(88 %) 찾음, 헛잡는 것 파일당 약 0.5개, 면적은 분석자가
+    정한 구간과 끝이 달라 중앙 15 % 차이 — 사용자가 그래프로 보고 고쳐 쓰는 시작값.
+    """
+    from scipy.signal import find_peaks, peak_widths
+
+    T, y = np.asarray(T, float), np.asarray(dsc, float) * exo * (-1 if endo else 1)
+    up = np.flatnonzero(np.diff(T) > 0)
+    if up.size < 50:
+        return []
+    T, y = T[: int(up[-1]) + 2], y[: int(up[-1]) + 2]
+    order = np.argsort(T, kind="stable")
+    g = np.arange(np.ceil(T[0]), np.floor(T.max()))
+    if g.size < 150:
+        return []
+    r = np.interp(g, T[order], y[order])
+    r = r - _baseline(r, 1e5)
+    noise = float(np.median(np.abs(np.diff(r)))) * 1.4826 + 1e-12
+    pk, _ = find_peaks(r, prominence=25 * noise, width=2)
+    pk = pk[(g[pk] >= g[0] + 80) & (g[pk] <= g[-1] - 30)]
+    if not pk.size:
+        return []
+    _, _, left, right = peak_widths(r, pk, rel_height=0.5)
+    keep = right - left <= 80
+    pk, left, right = pk[keep], left[keep], right[keep]
+    out: list[list[int]] = []
+    for i, p in enumerate(pk):
+        lo = int(max(0, p - 2.5 * (p - left[i])))
+        hi = int(min(r.size - 1, p + 2.5 * (right[i] - p)))
+        if i and lo < pk[i - 1]:
+            lo = int(pk[i - 1] + np.argmin(r[pk[i - 1]:p]))
+        if i + 1 < pk.size and hi > pk[i + 1]:
+            hi = int(p + np.argmin(r[p:pk[i + 1]]))
+        if out and lo <= out[-1][1] and r[lo] > 0.5 * min(r[p], r[out[-1][2]]):  # 어깨 → 한 피크
+            out[-1] = [out[-1][0], hi, p if r[p] > r[out[-1][2]] else out[-1][2]]
+        else:
+            out.append([lo, hi, int(p)])
+    areas = [float(np.trapezoid(r[lo:hi + 1] - np.linspace(r[lo], r[hi], hi - lo + 1))) for lo, hi, _ in out]
+    big = max(areas, default=0.0)
+    return [(float(g[lo]), float(g[hi])) for (lo, hi, _), a in zip(out, areas) if hi - lo >= 3 and a > 0 and a >= 0.01 * big]
+
