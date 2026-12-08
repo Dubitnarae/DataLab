@@ -144,6 +144,7 @@ class MainWindow(QMainWindow):
         form.addRow(self.bw)
         form.addRow("배치", self.layout_box)
         form.addRow(self.err)
+        start = form.rowCount()
         form.addRow(theme.section("VSM"))
         form.addRow(self.inset)
         form.addRow("인셋 H 반폭", self.inset_w)
@@ -152,13 +153,20 @@ class MainWindow(QMainWindow):
         form.addRow(self.bg)
         form.addRow("배경 맞춤 |H| ≥", self.bg_frac)
         form.addRow("세로축", self._row(self.vsm_y, QLabel("평활화"), self.smooth))
+        vsm_end = form.rowCount()
         form.addRow(theme.section("XRD"))
         form.addRow(self.norm)
         form.addRow("세로 띄우기(waterfall)", self._row(self.wf, self.wf_mode))
+        xrd_end = form.rowCount()
         form.addRow(theme.section("STA (DSC·TG)"))
         form.addRow("세로축", self.sta_y)
         form.addRow("피크 구간 (°C)", self.sta_ranges)
         form.addRow("", sta_all)
+        self._opt_form = form
+        self._mode_rows = {"VSM": range(start, vsm_end), "XRD": range(vsm_end, xrd_end),
+                           "STA": range(xrd_end, form.rowCount())}
+        self.mode.currentTextChanged.connect(self._show_mode_rows)
+        self._show_mode_rows(self.mode.currentText())
         edit = QFormLayout()
         self._edit_panel(edit)
         self.table = QTableWidget()
@@ -543,6 +551,12 @@ class MainWindow(QMainWindow):
             w.blockSignals(False)
         self.color_btn.setStyleSheet(f"background:{st['color']}" if st.get("color") else "")
         self.sta_ranges.setText(sta_an.format_ranges(sel[0].get("sta_ranges", [])) if sel else "")
+
+    def _show_mode_rows(self, mode: str):
+        """옵션 탭에는 지금 종류(VSM·XRD·STA) 옵션만 보이게."""
+        for m, rows in self._mode_rows.items():
+            for r in rows:
+                self._opt_form.setRowVisible(r, m == mode)
 
     def _set_ranges(self, items: list[dict]):
         """피크 구간 칸 값을 시료들에 넣는다(STA 시료만)."""

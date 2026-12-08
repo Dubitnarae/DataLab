@@ -85,6 +85,8 @@ def test_gui_sta(qtbot, tmp_path):
     w.db_root = tmp_path / "db"
     w.open_paths([str(netzsch(tmp_path, "a")), str(netzsch(tmp_path, "b", exo="-1"))])
     assert w.mode.currentText() == "STA" and w.list.count() == 2
+    f, rows = w._opt_form, w._mode_rows  # 옵션 탭은 STA 옵션만
+    assert f.isRowVisible(rows["STA"][0]) and not f.isRowVisible(rows["VSM"][0]) and not f.isRowVisible(rows["XRD"][0])
     w.sta_ranges.setText("470-570")
     w._set_ranges(w.checked())
     keys = [w.table.verticalHeaderItem(i).text() for i in range(w.table.rowCount())]
@@ -100,3 +102,17 @@ def test_gui_sta(qtbot, tmp_path):
     assert w.save_to_db() == (2, 0)
     w.sheet_tab.refresh()  # 다른 탭도 STA 시료를 고를 수 있음
     assert w.sheet_tab.target.count() == 2
+
+
+def test_peak_labels_staggered():
+    """가까운 피크 온도 글은 겹치지 않게 위로 엇갈림."""
+    from matplotlib.figure import Figure
+
+    from datalab.plot import figures
+
+    x = np.linspace(300, 700, 2001)
+    y = np.exp(-((x - 537) / 3) ** 2) + np.exp(-((x - 545) / 3) ** 2) + np.exp(-((x - 650) / 3) ** 2)
+    fig = Figure()
+    ax = figures.draw_sta(fig, [("a", x, y, {})], "DSC", peaks=[[(530, 541, 537), (541, 552, 545), (640, 660, 650)]])[0]
+    offs = sorted(t.xyann[1] for t in ax.texts if t.get_text().endswith("°C"))
+    assert offs == [4, 4, 15]

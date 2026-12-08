@@ -272,6 +272,7 @@ def draw_sta(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]],
     peaks: 시료별 [(구간 시작, 끝, 피크 온도)] — 기준선(직선)·면적 빗금·피크 온도 글. exo: ±1 이면 「↑ exo」 표시."""
     panels, axs = _panels(fig, items, layout)
     lines = [_plot(ax, name, x, y, kw, k) for k, ((name, x, y, kw), ax) in enumerate(zip(items, axs))]
+    labels = []  # (축, 피크 온도, 곡선 높이, 색) — 가까운 글끼리 겹치지 않게 나중에 한꺼번에
     for (_, x, y, _), ax, ln, pk in zip(items, axs, lines, peaks or [()] * len(items)):
         c = ln.get_color()
         for x0, x1, xp in pk:
@@ -282,8 +283,8 @@ def draw_sta(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]],
             base = ys[0] + (ys[-1] - ys[0]) * (xs - xs[0]) / (xs[-1] - xs[0])
             ax.plot(xs[[0, -1]], ys[[0, -1]], color=c, lw=0.6)
             ax.fill_between(xs, ys, base, color=c, alpha=0.2, lw=0)
-            ax.annotate(f"{xp:.1f} °C", (xp, float(np.interp(xp, xs, ys))), textcoords="offset points",
-                        xytext=(0, 4), ha="center", fontsize="x-small", color=c)
+            labels.append((ax, xp, float(np.interp(xp, xs, ys)), c))
+    _peak_labels(labels)
     _labels(panels, "Temperature (°C)", ylabel, layout == STACK)
     twins = {}
     for (name, *_), ax, ln, t in zip(items, axs, lines, tg or [None] * len(items)):
@@ -300,6 +301,31 @@ def draw_sta(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]],
         panels[0].text(0.02, 0.97, "↑ exo" if exo > 0 else "↓ exo", transform=panels[0].transAxes, va="top",
                        fontsize="small")
     return panels
+
+
+def _peak_labels(labels: list) -> None:
+    """피크 온도 글. 같은 축에서 온도가 X 범위의 7 % 안으로 붙으면 한 줄씩 위로 올려 엇갈리게(지시선 포함)."""
+    by_ax: dict = {}
+    for lab in labels:
+        by_ax.setdefault(lab[0], []).append(lab)
+    for ax, labs in by_ax.items():
+        lo, hi = ax.dataLim.intervalx
+        gap = (hi - lo) * 0.07 or 1.0
+        prev, level = None, 0
+        y0, y1 = ax.get_ylim()
+        h = ax.bbox.height * 72 / ax.figure.dpi * 0.85  # 축 높이(pt), 배치 엔진이 줄이는 몫 여유
+        need = y1
+        for _, xp, yp, c in sorted(labs, key=lambda t: t[1]):
+            level = level + 1 if prev is not None and xp - prev < gap else 0
+            prev = xp
+            pts = 4 + 11 * level
+            ax.annotate(f"{xp:.1f} °C", (xp, yp), textcoords="offset points", xytext=(0, pts),
+                        ha="center", fontsize="x-small", color=c,
+                        arrowprops={"arrowstyle": "-", "color": c, "lw": 0.5} if level else None)
+            r = min((pts + 9) / h, 0.5)  # 글 윗변까지 높이 / 축 높이
+            need = max(need, (yp - r * y0) / (1 - r))  # yp + r·(Y1 − y0) ≤ Y1 이 되는 가장 작은 Y1
+        if need > y1:  # 글이 위 테두리에 잘리지 않을 만큼만 늘림(그래프 편집 Y 범위를 주면 그 값이 우선)
+            ax.set_ylim(y0, need)
 
 
 def save(fig: Figure, path: str | Path) -> Path:
