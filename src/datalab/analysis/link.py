@@ -16,8 +16,9 @@ from datalab import db
 
 PSA_LIBRARY = Path.home() / "Documents" / "PSA_Data" / "library.json"
 
-# E·V·M = EIGA·VIGA·MIGA. 뒤 글자는 같은 날 다른 로트(A·B), 단 AC+숫자(기류분급 날짜)는 로트 글자가 아니다
-LOT_RE = re.compile(r"(?:^|[^A-Z]|A)([EVM])([0-9]{6})([A-Z](?!C[0-9]))?")
+# E·V·M = EIGA·VIGA·MIGA. 뒤 글자는 같은 날 다른 로트(A·B), 단 AC+숫자(기류분급 날짜)는 로트 글자가 아니다.
+# MIGA 호기는 M1-날짜~M8-날짜가 정식(AI 오피스 stage.ts 와 같음). STA 파일은 「M1 260304A」처럼 띄어 써서 빈칸도 받음
+LOT_RE = re.compile(r"(?:^|[^A-Z]|A)(E|V|M(?:[1-8][- ]?)?)([0-9]{6})(?![0-9])([A-Z](?!C[0-9]))?")
 
 # 여러 표시가 있으면 맨 뒤(가장 나중 공정). 같은 자리면 목록 앞쪽이 이긴다
 STAGE_RULES = [(label, re.compile(rx)) for label, rx in (
@@ -38,8 +39,18 @@ STAGE_RULES = [(label, re.compile(rx)) for label, rx in (
 
 
 def lot_of(name: str) -> str:
+    from datetime import date
+
     m = LOT_RE.search(name.upper())
-    return "".join(g or "" for g in m.groups()) if m else ""
+    if not m:
+        return ""
+    head, ymd = m[1], m[2]
+    if head[1:2].isdigit():  # 호기 번호가 붙으면 날짜(2015년~올해)가 맞아야 로트 — M2-600906 은 날짜 오타
+        y, mo, d = int(ymd[:2]), int(ymd[2:4]), int(ymd[4:])
+        if not (15 <= y <= date.today().year % 100 and 1 <= mo <= 12 and 1 <= d <= 31):
+            return ""
+        head = head[:2] + "-"
+    return head + ymd + (m[3] or "")
 
 
 def stage_of(name: str) -> str:
@@ -94,7 +105,8 @@ def sample_name(path: str | Path) -> str:
 
 def same_lot(a: str, b: str) -> bool:
     """날짜까지 같고, 둘 다 A·B 글자가 있으면 그것도 같아야 같은 로트."""
-    return bool(a and b) and a[:7] == b[:7] and (len(a) == 7 or len(b) == 7 or a == b)
+    base = lambda x: x[:-1] if x[-1:].isalpha() else x  # noqa: E731  끝 A·B 글자 뗀 것(M1-260304A → M1-260304)
+    return bool(a and b) and base(a) == base(b) and (a == base(a) or b == base(b) or a == b)
 
 
 def load_psa(path: str | Path = PSA_LIBRARY) -> list[dict]:

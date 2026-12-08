@@ -136,7 +136,13 @@ class MainWindow(QMainWindow):
         sta_auto.setToolTip("체크한 시료마다 피크 구간 후보를 찾아 넣음(그래프 빗금을 보고 칸에서 고치세요). "
                             "실측 보고서 피크의 약 90 %를 찾고, 헛잡는 것은 파일당 0.5개 안팎. 흡열은 녹음 등")
         sta_auto.clicked.connect(lambda: self.auto_ranges(self.checked()))
-        self.err =QCheckBox("오차 막대(XRD √counts · VSM 셋째 열)")
+        self.sta_ref = QComboBox()
+        self.sta_ref.setToolTip("완전 비정질 기준 시료(같은 조성). 고르면 결과 표에 비정질 분율 = 결정화 ΣΔH ÷ 기준 ΣΔH × 100")
+        self.sta_ref.currentTextChanged.connect(lambda _: self.redraw())
+        self.sta_wf = self._spin(0, 100, 0, "없음", 0.5)
+        self.sta_wf.setToolTip("DSC 곡선을 시료 순서대로 이 값(mW/mg)씩 위로 띄워 겹치지 않게")
+        self.sta_wf.valueChanged.connect(lambda _: self.redraw())
+        self.err = QCheckBox("오차 막대(XRD √counts · VSM 셋째 열)")
         self.err.setToolTip("XRD는 계수 통계 오차 √counts, VSM은 숫자 3열 텍스트의 셋째 열이 있을 때만")
         for w in (self.style, self.font, self.h_unit, self.layout_box, self.vsm_y, self.wf_mode, self.sta_y):
             w.currentTextChanged.connect(lambda _: self.redraw())
@@ -169,6 +175,8 @@ class MainWindow(QMainWindow):
         form.addRow("피크 구간 (°C)", self.sta_ranges)
         form.addRow("", sta_all)
         form.addRow("피크 자동 찾기", self._row(self.sta_dir, sta_auto))
+        form.addRow("비정질 기준 시료", self.sta_ref)
+        form.addRow("세로 띄우기 (mW/mg)", self.sta_wf)
         self._opt_form = form
         self._mode_rows = {"VSM": range(start, vsm_end), "XRD": range(vsm_end, xrd_end),
                            "STA": range(xrd_end, form.rowCount())}
@@ -718,12 +726,16 @@ class MainWindow(QMainWindow):
                             d.file_format, {**d.meta, "device": d.device})
                 elif it["kind"] == "STA":
                     args = (d.path, "STA", it["name"], self._sta_results(it), sta_an.ANALYSIS_VERSION,
-                            d.meta.get("DATE/TIME"), d.meta.get("INSTRUMENT"), dict(d.meta))
+                            d.meta.get("DATE/TIME"), d.meta.get("INSTRUMENT"),
+                            {**d.meta, "source_path": str(Path(d.path).absolute())})
                 else:
                     from datalab import xrd_auto
                     args = list(xrd_auto.measurement(d.source_path, d, it["xrd_result"]))
                     args[2] = it["name"]  # 화면에서 고친 표시 이름
                 _, is_new = store.add_measurement(*args)
+                if it["kind"] == "STA":
+                    from datalab.analysis import link
+                    store.fill_sample(it["name"], *link.lot_stage(d.path, it["name"]))
                 new += is_new
                 upd += not is_new
             n_s, n_m = store.counts()
@@ -765,6 +777,12 @@ class MainWindow(QMainWindow):
                 li.setToolTip(str(it["data"].source_path if it["kind"] == "XRD" else it["data"].path))
                 self.list.addItem(li)
         self.list.blockSignals(False)
+        cur = self.sta_ref.currentText()
+        self.sta_ref.blockSignals(True)
+        self.sta_ref.clear()
+        self.sta_ref.addItems(["없음"] + [it["name"] for it in self.items if it["kind"] == "STA"])
+        self.sta_ref.setCurrentText(cur if self.sta_ref.findText(cur) >= 0 else "없음")
+        self.sta_ref.blockSignals(False)
         self.redraw()
 
     def checked(self) -> list[dict]:
@@ -897,15 +915,9 @@ class MainWindow(QMainWindow):
         return out
 
     def _sta_results(self, it: dict) -> dict:
-        """DB 저장용 {키: (값, 단위)}."""
-        d, res = it["data"], {}
-        for n, p in enumerate((p for p in self._sta_peaks(it) if "오류" not in p), 1):
-            res.update({f"peak{n}_T": (p["피크 (°C)"], "°C"), f"peak{n}_onset": (p["개시 (°C)"], "°C"),
-                        f"peak{n}_area": (p["면적 (J/g)"], "J/g"), f"peak{n}_from": (p["구간 시작 (°C)"], "°C"),
-                        f"peak{n}_to": (p["구간 끝 (°C)"], "°C")})
-        if d.mass is not None:
-            res["mass_change"] = (sta_an.mass_change(d.temp, d.mass)["무게 변화 (%)"], "%")
-        return res
+        """DB 저장용 {키: (값, "")} — 결과 표 행 그대로(단위는 열 이름 안에, XRD 와 같은 모양)."""
+        row = sta_an.summarize(it["data"], self._sta_peaks(it))
+        return {k: (v, "") for k, v in row.items() if v not in (None, "")}
 
     def _draw_sta(self, fig, sel: list[dict], layout: str) -> tuple[list[dict], list]:
         mode = self.sta_y.currentText()
@@ -924,25 +936,19 @@ class MainWindow(QMainWindow):
             show_pk = mode in ("DSC", "DSC + TG") and d.dsc is not None
             peaks.append([(p["구간 시작 (°C)"], p["구간 끝 (°C)"], p["피크 (°C)"]) for p in pk if "오류" not in p] if show_pk else [])
             tg.append((d.temp, d.mass) if mode == "DSC + TG" and d.mass is not None and d.dsc is not None else None)
-            m0 = d.sample_mass_mg
-            row = {"장비": d.meta.get("INSTRUMENT", ""), "측정 시각": d.meta.get("DATE/TIME", ""),
-                   "시료 질량 (mg)": m0, "승온 속도 (K/min)": d.meta.get("RATE_K_MIN"),
-                   "구간 (Proteus)": d.meta.get("RANGE", ""), "발열 방향": "위(+)" if d.exo > 0 else "아래(−)"}
-            for n, p in enumerate(pk, 1):
-                if "오류" in p:
-                    row[f"피크{n}"] = p["오류"]
-                    continue
-                row.update({f"피크{n} 구간 (°C)": f"{p['구간 시작 (°C)']:.1f}~{p['구간 끝 (°C)']:.1f}",
-                            f"피크{n} 온도 (°C)": p["피크 (°C)"], f"피크{n} 개시 (°C)": p["개시 (°C)"],
-                            f"피크{n} 면적 (J/g)": p["면적 (J/g)"], f"피크{n} 높이 (mW/mg)": p["높이 (mW/mg)"],
-                            f"피크{n} 종류": p["종류"]})
-            if d.mass is not None:
-                mc = sta_an.mass_change(d.temp, d.mass)
-                row.update({"무게 변화 (%)": mc["무게 변화 (%)"], "무게 끝 (%)": mc["무게 끝 (%)"]})
+            row = sta_an.summarize(d, pk)
             if it.get("proc"):
                 row["데이터 처리"] = proc_an.describe(it["proc"])
-            row["해석 버전"] = sta_an.ANALYSIS_VERSION
             rows.append(row)
+        ref = next((it for it in self.items if it["kind"] == "STA" and it["name"] == self.sta_ref.currentText()), None)
+        if ref is not None:  # 비정질 분율: 기준 시료(완전 비정질) 결정화 ΣΔH 대비
+            dh_ref = sta_an.crystallization(self._sta_peaks(ref)).get("결정화 ΣΔH (J/g)")
+            for row in rows:
+                f = sta_an.amorphous_fraction(row.get("결정화 ΣΔH (J/g)") or 0, dh_ref)
+                row["비정질 분율 (%)"] = f if f is not None else "기준 시료 피크 구간 없음"
+        wf = self.sta_wf.value()
+        if wf and mode in ("DSC", "DSC + TG"):  # 세로 띄우기: 시료 순서대로 wf 씩 위로(빗금·글도 같이)
+            data = [(n, x, y + k * wf, kw) for k, (n, x, y, kw) in enumerate(data)]
         ylabel = {"TG": "TG (%)", "DTG": "DTG (%/min)"}.get(mode, "DSC (mW/mg)")
         exo = sel[0]["data"].exo if sel and mode in ("DSC", "DSC + TG") else 0
         panels = figures.draw_sta(fig, data, ylabel, layout, tg, peaks, exo)

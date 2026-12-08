@@ -147,3 +147,47 @@ def auto_ranges(T, dsc, exo: int = 1, endo: bool = False) -> list[tuple[float, f
     big = max(areas, default=0.0)
     return [(float(g[lo]), float(g[hi])) for (lo, hi, _), a in zip(out, areas) if hi - lo >= 3 and a > 0 and a >= 0.01 * big]
 
+
+
+def crystallization(peaks: list[dict]) -> dict:
+    """결정화(발열) 피크들에서 비정질 지표: Tx1·Tp1(1차 결정화 개시·피크), Tx2·Tp2(2차), ΔTx = Tx2 − Tx1
+    (나노결정 열처리 온도 창), ΣΔH(발열 면적 합, J/g). peaks = dsc_peak 결과 목록(못 잰 것은 건너뜀)."""
+    exo = sorted((p for p in peaks if "오류" not in p and p["종류"] == "발열"), key=lambda p: p["피크 (°C)"])
+    if not exo:
+        return {}
+    out = {"Tx1 (°C)": exo[0]["개시 (°C)"], "Tp1 (°C)": exo[0]["피크 (°C)"]}
+    if len(exo) > 1:
+        out.update({"Tx2 (°C)": exo[1]["개시 (°C)"], "Tp2 (°C)": exo[1]["피크 (°C)"]})
+        if out["Tx1 (°C)"] is not None and out["Tx2 (°C)"] is not None:
+            out["ΔTx = Tx2 − Tx1 (°C)"] = out["Tx2 (°C)"] - out["Tx1 (°C)"]
+    out["결정화 ΣΔH (J/g)"] = float(sum(p["면적 (J/g)"] for p in exo))
+    return out
+
+
+def amorphous_fraction(dh: float, dh_ref: float) -> float | None:
+    """비정질 분율(%) = 시료 결정화 ΣΔH ÷ 완전 비정질 기준 시료 ΣΔH × 100(같은 조성일 때만 뜻이 있음)."""
+    return dh / dh_ref * 100 if dh_ref and dh_ref > 0 else None
+
+
+def summarize(d, peaks: list[dict]) -> dict:
+    """시료 하나의 결과 행(결과 표·DB·자동 처리 CSV 공용). d = StaData, peaks = dsc_peak 결과 목록."""
+    from datalab.analysis import link
+
+    lot, stage = link.lot_stage(d.path, d.sample_id)
+    row = {"장비": d.meta.get("INSTRUMENT", ""), "측정 시각": d.meta.get("DATE/TIME", ""), "로트": lot, "공정": stage,
+           "시료 질량 (mg)": d.sample_mass_mg, "승온 속도 (K/min)": d.meta.get("RATE_K_MIN"),
+           "구간 (Proteus)": d.meta.get("RANGE", ""), "발열 방향": "위(+)" if d.exo > 0 else "아래(−)"}
+    for n, p in enumerate(peaks, 1):
+        if "오류" in p:
+            row[f"피크{n}"] = p["오류"]
+            continue
+        row.update({f"피크{n} 구간 (°C)": f"{p['구간 시작 (°C)']:.1f}~{p['구간 끝 (°C)']:.1f}",
+                    f"피크{n} 온도 (°C)": p["피크 (°C)"], f"피크{n} 개시 (°C)": p["개시 (°C)"],
+                    f"피크{n} 면적 (J/g)": p["면적 (J/g)"], f"피크{n} 높이 (mW/mg)": p["높이 (mW/mg)"],
+                    f"피크{n} 종류": p["종류"]})
+    row.update(crystallization(peaks))
+    if d.mass is not None:
+        mc = mass_change(d.temp, d.mass)
+        row.update({"무게 변화 (%)": mc["무게 변화 (%)"], "무게 끝 (%)": mc["무게 끝 (%)"]})
+    row["해석 버전"] = ANALYSIS_VERSION
+    return row

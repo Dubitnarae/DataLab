@@ -169,3 +169,65 @@ def test_gui_auto_ranges(qtbot, tmp_path):
     assert w.sta_ranges.text() == sta_an.format_ranges(w.items[0]["sta_ranges"])
     keys = [w.table.verticalHeaderItem(i).text() for i in range(w.table.rowCount())]
     assert float(w.table.item(keys.index("피크1 면적 (J/g)"), 0).text()) == pytest.approx(50, rel=0.05)  # 자동 구간(반폭 2.5배) 끝의 꼬리만큼 조금 작음
+
+
+def test_crystallization_and_fraction():
+    pk = [{"피크 (°C)": 600, "개시 (°C)": 580, "면적 (J/g)": 30, "종류": "발열"},
+          {"피크 (°C)": 420, "개시 (°C)": 410, "면적 (J/g)": 50, "종류": "발열"},
+          {"피크 (°C)": 700, "개시 (°C)": 690, "면적 (J/g)": -20, "종류": "흡열"}, {"오류": "x"}]
+    c = sta_an.crystallization(pk)
+    assert (c["Tx1 (°C)"], c["Tp2 (°C)"], c["ΔTx = Tx2 − Tx1 (°C)"], c["결정화 ΣΔH (J/g)"]) == (410, 600, 170, 80)
+    assert sta_an.crystallization([]) == {} and "Tx2 (°C)" not in sta_an.crystallization(pk[:1])
+    assert sta_an.amorphous_fraction(40, 80) == 50 and sta_an.amorphous_fraction(40, 0) is None
+
+
+def test_gui_reference_offset_lot(qtbot, tmp_path):
+    from datalab.gui.main_window import MainWindow
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.db_root = tmp_path / "db"
+    full, half = netzsch(tmp_path, "M1 260304A ref"), netzsch(tmp_path, "half")
+    w.open_paths([str(full), str(half)])
+    w.items[1]["data"].dsc = w.items[1]["data"].dsc * 0.5 + 0.25  # 결정화 열이 절반인 시료(바탕 높이도 맞춤)
+    w.sta_ranges.setText("470-570")
+    w._set_ranges(w.checked())
+    w.sta_ref.setCurrentText("M1 260304A ref")
+    keys = [w.table.verticalHeaderItem(i).text() for i in range(w.table.rowCount())]
+    col = lambda k, c: w.table.item(keys.index(k), c).text()  # noqa: E731
+    assert float(col("비정질 분율 (%)", 0)) == pytest.approx(100) and float(col("비정질 분율 (%)", 1)) == pytest.approx(50, abs=1)
+    assert col("로트", 0) == "M1-260304A" and col("Tx1 (°C)", 0)
+    y0 = w.fig.axes[0].lines[0].get_ydata().copy()
+    w.sta_wf.setValue(2)
+    assert np.allclose(w.fig.axes[0].lines[0].get_ydata(), y0)  # 첫 시료는 그대로, 둘째부터 위로
+    assert w.save_to_db() == (2, 0)
+    from datalab import db
+    store = db.Store(w.db_root)
+    assert {s["name"]: s["lot"] for s in store.samples()}["M1 260304A ref"] == "M1-260304A"
+    store.close()
+
+
+def test_sta_auto_run(tmp_path, monkeypatch):
+    """작업 스케줄러용: 새 STA CSV 만 자동 찾기로 재서 저장, SEM 내보내기 옆 STA_결과.csv 로 내보냄."""
+    import csv
+
+    from datalab import sta_auto
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    folder = tmp_path / "STA" / "eml-260304-sta"
+    folder.mkdir(parents=True)
+    netzsch(folder, "M1 260304A")
+    (folder / "다른.csv").write_text("a,b\n1,2\n")  # STA 가 아닌 CSV 는 건너뜀
+    out = tmp_path / "AI" / "SEM_결과.csv"
+    out.parent.mkdir()
+    (tmp_path / "datalab").mkdir(exist_ok=True)
+    (tmp_path / "datalab" / "sem_export.txt").write_text(str(out), encoding="utf-8")
+    data = tmp_path / "data"
+    assert sta_auto.auto_run(folder.parent, data) == 0
+    rows = list(csv.DictReader((out.parent / "STA_결과.csv").open(encoding="utf-8-sig")))
+    assert len(rows) == 1 and rows[0]["시료"] == "M1 260304A (eml-260304-sta)"
+    r = rows[0]
+    assert float(r["피크1 온도 (°C)"]) == pytest.approx(520, abs=1) and float(r["Tx1 (°C)"]) < 520
+    assert r["로트"] == "M1-260304A" and r["피크 구간"] == "자동 찾기(발열)" and r["원본 경로"].endswith(".csv")
+    assert sta_auto.auto_run(folder.parent, data) == 0
+    assert "이미 있음 1" in (data / "STA_자동처리.log").read_text(encoding="utf-8").splitlines()[-1]

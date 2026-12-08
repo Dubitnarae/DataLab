@@ -15,6 +15,9 @@ def test_lot_stage():
     assert link.lot_of("AE250701 15-53") == "E250701"
     assert link.lot_of("E260608A") == "E260608A"
     assert link.lot_of("eml-261123-kyd") == ""
+    assert link.lot_of("1 (M1 260304A)") == "M1-260304A" and link.lot_of("M2-260311B 15-53") == "M2-260311B"
+    assert link.lot_of("M1260906") == "M1-260906" and link.lot_of("M2-600906") == ""  # 날짜 오타는 로트 아님
+    assert link.same_lot("M1-260304", "M1-260304A") and not link.same_lot("M1-260304A", "M2-260304A")
     for name, stage in (("E260812", "미분급"), ("E260812 #1", "미분급"), ("E260812AC0813", "기류분급"),
                         ("V250101 15-53", "체분급 15-53"), ("V250101 53over", "체분급 53 초과"),
                         ("E250101 싸이클론 체분급", "체분급"), ("M250101 블렌딩 전", "기타")):
