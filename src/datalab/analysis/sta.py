@@ -11,7 +11,7 @@ import re
 
 import numpy as np
 
-ANALYSIS_VERSION = "sta-2"  # sta-2: 자동 찾기 구간 끝 넓힘·좁은 작은 피크
+ANALYSIS_VERSION = "sta-3"  # sta-3: 시작 과도에 걸친 구간 버림(ΔTx 465 °C 튐)
 
 
 def _span(T: np.ndarray, lo: float, hi: float) -> slice:
@@ -151,7 +151,9 @@ def auto_ranges(T, dsc, exo: int = 1, endo: bool = False) -> list[tuple[float, f
                   min(r.size - 1, hi + w, out[j + 1][0] if j + 1 < len(out) else r.size - 1), p]
     areas = [float(np.trapezoid(r[lo:hi + 1] - np.linspace(r[lo], r[hi], hi - lo + 1))) for lo, hi, _ in out]
     big = max(areas, default=0.0)
-    return [(float(g[lo]), float(g[hi])) for (lo, hi, _), a in zip(out, areas) if hi - lo >= 3 and a > 0 and a >= 0.01 * big]
+    # 구간이 시작 과도(80 °C)에 걸치면 버림 — 57 °C 부터 잰 파일에서 66~227 °C 언덕이 1차 결정화로 잡혀 ΔTx 465 °C 였음
+    return [(float(g[lo]), float(g[hi])) for (lo, hi, _), a in zip(out, areas)
+            if hi - lo >= 3 and a > 0 and a >= 0.01 * big and g[lo] >= g[0] + 80]
 
 
 

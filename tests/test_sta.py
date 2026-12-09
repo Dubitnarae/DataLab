@@ -239,9 +239,20 @@ def test_sta_auto_run(tmp_path, monkeypatch):
     assert float(r["피크1 온도 (°C)"]) == pytest.approx(520, abs=1) and float(r["Tx1 (°C)"]) < 520
     assert r["로트"] == "M1-260304A" and r["피크 구간"] == "자동 찾기(발열)" and r["원본 경로"].endswith(".csv")
     log = (data / "STA_자동처리.log").read_text(encoding="utf-8")
-    assert "CSV 없는 원본 1" in log and "HX 9.ngb-ds5" in log and "M1 260304A.ngb-ds5" not in log
+    assert "CSV 없는 원본 1 · 확인 필요 0" in log and "HX 9.ngb-ds5" in log and "M1 260304A.ngb-ds5" not in log
     assert sta_auto.auto_run(folder.parent, data) == 0
     assert "이미 있음 1" in (data / "STA_자동처리.log").read_text(encoding="utf-8").splitlines()[-2]
+
+
+def test_no_csv_exact_names(tmp_path):
+    """CSV 없는 원본: 이름이 정확히 같아야 '있음'(짧은 이름이 다른 CSV 속 글자로, 빈칸 다른 이름이 맞으면 안 됨)."""
+    from datalab import sta_auto
+
+    for n in ["ExpDat_1-1-2.csv", "ExpDat_3-2.csv", "ExpDat_H7-1-2.csv", "X2-1.csv", "ExpDat_HA.csv"]:
+        (tmp_path / n).write_text("")
+    for n in ["1-1", "3", "6", "H7-1", "H 7-1", "X2-1", "HA", "1"]:
+        (tmp_path / f"{n}.ngb-ds5").write_bytes(b"PK")
+    assert sorted(f.stem for f in sta_auto.no_csv(tmp_path)) == ["1", "6", "H 7-1"]
 
 
 def test_kissinger():
