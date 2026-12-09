@@ -20,7 +20,9 @@ from datalab.analysis import process as proc_an
 from datalab.analysis import sta as sta_an
 from datalab.analysis import vsm as vsm_an
 from datalab.analysis import xrd as xrd_an
+from datalab.io import lcr as lcr_io
 from datalab.io import load_any
+from datalab.io import psa as psa_io
 from datalab.gui import theme
 from datalab.gui.update_worker import UpdateCheckWorker, UpdateDownloadWorker
 from datalab.plot import figures
@@ -53,7 +55,7 @@ class MainWindow(QMainWindow):
 
         # 왼쪽: 종류 + 시료 목록(체크한 것만 겹쳐 그림)
         self.mode = QComboBox()
-        self.mode.addItems(["VSM", "XRD", "STA"])
+        self.mode.addItems(["VSM", "XRD", "STA", "PSA", "LCR"])
         self.mode.currentTextChanged.connect(self._reset_axes)  # VSM·XRD 축 범위가 전혀 달라 종류를 바꾸면 비운다
         self.mode.currentTextChanged.connect(self._fill_list)
         self.list = QListWidget()
@@ -142,9 +144,16 @@ class MainWindow(QMainWindow):
         self.sta_wf = self._spin(0, 100, 0, "없음", 0.5)
         self.sta_wf.setToolTip("DSC 곡선을 시료 순서대로 이 값(mW/mg)씩 위로 띄워 겹치지 않게")
         self.sta_wf.valueChanged.connect(lambda _: self.redraw())
-        self.err = QCheckBox("오차 막대(XRD √counts · VSM 셋째 열)")
+        self.psa_y = QComboBox()
+        self.psa_y.addItems(["빈도 (%)", "누적 (%)"])
+        self.psa_y.setToolTip("빈도: 구간별 부피 %(PSA 뷰어 막대와 같은 값을 선으로). 누적: 그 크기까지 부피 %")
+        self.lcr_y = QComboBox()
+        self.lcr_y.addItems(list(lcr_io.COLUMNS))
+        self.lcr_y.setToolTip("LCR Logger 복소 투자율 CSV 의 어느 열을 세로축으로 그릴지")
+        self.err =QCheckBox("오차 막대(XRD √counts · VSM 셋째 열)")
         self.err.setToolTip("XRD는 계수 통계 오차 √counts, VSM은 숫자 3열 텍스트의 셋째 열이 있을 때만")
-        for w in (self.style, self.font, self.h_unit, self.layout_box, self.vsm_y, self.wf_mode, self.sta_y):
+        for w in (self.style, self.font, self.h_unit, self.layout_box, self.vsm_y, self.wf_mode, self.sta_y,
+                  self.psa_y, self.lcr_y):
             w.currentTextChanged.connect(lambda _: self.redraw())
         for w in (self.inset, self.norm, self.bw, self.bg, self.err):
             w.toggled.connect(lambda _: self.redraw())
@@ -186,9 +195,16 @@ class MainWindow(QMainWindow):
         kis.setToolTip("체크한 시료(같은 조성, 승온 속도만 다르게 3개 이상)의 피크 온도로 활성화 에너지 Ea")
         kis.clicked.connect(self.kissinger)
         form.addRow("활성화 에너지", self._row(self.kis_n, kis))
+        sta_end = form.rowCount()
+        form.addRow(theme.section("PSA (입도)"))
+        form.addRow("세로축", self.psa_y)
+        psa_end = form.rowCount()
+        form.addRow(theme.section("LCR (투자율)"))
+        form.addRow("세로축", self.lcr_y)
         self._opt_form = form
         self._mode_rows = {"VSM": range(start, vsm_end), "XRD": range(vsm_end, xrd_end),
-                           "STA": range(xrd_end, form.rowCount())}
+                           "STA": range(xrd_end, sta_end), "PSA": range(sta_end, psa_end),
+                           "LCR": range(psa_end, form.rowCount())}
         self.mode.currentTextChanged.connect(self._show_mode_rows)
         self._show_mode_rows(self.mode.currentText())
         edit = QFormLayout()
@@ -457,7 +473,7 @@ class MainWindow(QMainWindow):
             raise ValueError("DataLab 그래프 템플릿 파일이 아닙니다.")
         self._hold = True
         try:
-            if t.get("mode") in ("VSM", "XRD", "STA"):
+            if t.get("mode") in ("VSM", "XRD", "STA", "PSA", "LCR"):
                 self.mode.setCurrentText(t["mode"])  # 축 값을 비우므로 먼저
             for box, key, opts in ((self.style, "style", figures.STYLES), (self.font, "font", figures.FONTS),
                                    (self.layout_box, "layout", figures.LAYOUTS),
@@ -677,6 +693,7 @@ class MainWindow(QMainWindow):
                               ("그래프 템플릿 불러오기...", "Ctrl+T", self.load_template),
                               ("체크한 시료 DB에 저장", "Ctrl+D", self.save_to_db),
                               ("DB 목록·태깅...", "Ctrl+L", self.db_dialog),
+                              ("PSA 측정 불러오기(PSA 뷰어 목록)...", "Ctrl+Shift+P", self.psa_dialog),
                               ("선택 시료 지우기", QKeySequence.StandardKey.Delete, self.remove_selected)):
             a = QAction(text, self)
             a.setShortcut(key)
@@ -743,9 +760,11 @@ class MainWindow(QMainWindow):
         워크시트 열 계산으로 만든 시료는 원본 파일이 같아 원래 결과를 덮으므로 뺀다. 돌려줌: (새로, 갱신)."""
         if self.main_tabs.currentWidget() is self.sem_tab:  # Ctrl+D
             return self.sem_tab.save_db(), 0
-        sel = [it for it in self.checked() if not it.get("derived")]
+        # PSA 는 뺌: PSA 뷰어 library.json 이 PSA 의 DB 이고, .mea 하나에 기록이 여럿이라 원본 SHA 하나 = 측정 하나에 안 맞음
+        sel = [it for it in self.checked() if not it.get("derived") and it["kind"] != "PSA"]
         if not sel:
-            self.status.setText("DB에 저장할 시료를 체크하세요")
+            self.status.setText("PSA 는 PSA 뷰어 목록에 이미 저장돼 있습니다" if self.checked()
+                                else "DB에 저장할 시료를 체크하세요")
             return 0, 0
         store = db.Store(getattr(self, "db_root", db.DATA_DIR))
         new = upd = 0
@@ -762,6 +781,10 @@ class MainWindow(QMainWindow):
                 elif it["kind"] == "STA":
                     args = (d.path, "STA", it["name"], self._sta_results(it), sta_an.ANALYSIS_VERSION,
                             d.meta.get("DATE/TIME"), d.meta.get("INSTRUMENT"),
+                            {**d.meta, "source_path": str(Path(d.path).absolute())})
+                elif it["kind"] == "LCR":
+                    res = {k: (v, "") for k, v in lcr_io.summary(d).items()}
+                    args = (d.path, "LCR", it["name"], res, "lcr-1", d.meta.get("측정 일시"), d.meta.get("계측기"),
                             {**d.meta, "source_path": str(Path(d.path).absolute())})
                 else:
                     from datalab import xrd_auto
@@ -856,6 +879,12 @@ class MainWindow(QMainWindow):
             rows, panels = self._draw_vsm(fig, sel, layout)
         elif self.mode.currentText() == "STA":
             rows, panels = self._draw_sta(fig, sel, layout)
+        elif self.mode.currentText() in ("PSA", "LCR"):
+            psa = self.mode.currentText() == "PSA"
+            items = [(it["name"], *self.xy(it)[:2], it.get("style", {})) for it in sel]
+            panels = figures.draw_xy(fig, items, *self.xy_labels(self.mode.currentText()), layout)
+            rows = [{**(psa_io.summary(it["data"]) if psa else lcr_io.summary(it["data"])),
+                     **({"데이터 처리": proc_an.describe(it["proc"])} if it.get("proc") else {})} for it in sel]
         else:
             items = []
             for it in sel:
@@ -871,6 +900,27 @@ class MainWindow(QMainWindow):
         figures.annotate(panels, self.notes)
         return fig, rows
 
+    def xy_labels(self, kind: str) -> tuple[str, str]:
+        """PSA·LCR 축 제목(분석 탭도 씀)."""
+        if kind == "PSA":
+            return "Particle size (µm)", "Volume (%)" if self.psa_y.currentText() == "빈도 (%)" else "Cumulative volume (%)"
+        return "Frequency (Hz)", self.lcr_y.currentText()
+
+    def add_psa(self, *ds) -> None:
+        """PSA 뷰어 기록(PsaData)들을 그래프 탭 시료로."""
+        self.items += [{"kind": "PSA", "name": d.sample_name, "data": d} for d in ds]
+        if self.mode.currentText() != "PSA":
+            self.mode.setCurrentText("PSA")  # _fill_list 호출
+        else:
+            self._fill_list()
+
+    def psa_dialog(self):
+        from datalab.gui.psa_pick import PsaPick
+
+        dlg = PsaPick(self)
+        if dlg.exec() and dlg.checked():
+            self.add_psa(*map(psa_io.from_record, dlg.checked()))
+
     def raw_xy(self, it: dict):
         """시료 원본 (x, y, y 오차). XRD 오차는 계수 통계 √counts."""
         d = it["data"]
@@ -878,6 +928,11 @@ class MainWindow(QMainWindow):
             return d.h, d.m, getattr(d, "m_err", None)
         if it["kind"] == "STA":
             return d.temp, d.dsc if d.dsc is not None else d.mass, None
+        if it["kind"] == "PSA":
+            return (d.edges, d.cum, None) if self.psa_y.currentText() == "누적 (%)" else (d.centers, d.freq, None)
+        if it["kind"] == "LCR":
+            o = np.argsort(d.freq)
+            return d.freq[o], d.cols.get(self.lcr_y.currentText(), np.full(d.freq.size, np.nan))[o], None
         return d.two_theta, d.counts, np.sqrt(np.clip(d.counts, 0, None))
 
     def xy(self, it: dict):

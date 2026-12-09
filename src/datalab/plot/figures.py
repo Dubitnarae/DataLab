@@ -303,6 +303,21 @@ def draw_sta(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]],
     return panels
 
 
+def draw_xy(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]], xlabel: str, ylabel: str,
+            layout: str = "한 그래프", logx: bool = True) -> list:
+    """PSA(입도 분포)·LCR(투자율–주파수)처럼 곡선만 겹쳐 그리는 종류. 가로축은 기본 로그."""
+    panels, axs = _panels(fig, items, layout)
+    for k, ((name, x, y, kw), ax) in enumerate(zip(items, axs)):
+        _plot(ax, name, x, y, kw, k)
+    if logx:
+        for p in panels:
+            for a in _siblings(p):
+                a.set_xscale("log")
+    _labels(panels, xlabel, ylabel, layout == STACK)
+    _hide_empty(panels, axs)
+    return panels
+
+
 def _peak_labels(labels: list) -> None:
     """피크 온도 글. 같은 축에서 온도가 X 범위의 7 % 안으로 붙으면 한 줄씩 위로 올려 엇갈리게(지시선 포함)."""
     by_ax: dict = {}

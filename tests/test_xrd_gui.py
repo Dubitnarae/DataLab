@@ -442,3 +442,20 @@ def test_xrd_auto_run(tmp_path, monkeypatch, xrd_file):
     assert "경로 바꿈 1" in log.read_text(encoding="utf-8").splitlines()[-1]
     rows = list(csv.DictReader((out.parent / "XRD_결과.csv").open(encoding="utf-8-sig")))
     assert rows[0]["원본 경로"] == str(moved / "s1.xy")
+
+
+def test_peak_fit_scherrer(qtbot, xrd_file):
+    """피크 피팅 탭: XRD 는 맞춘 반치폭으로 Scherrer 크기 열(65° 피크 FWHM 0.25° → 수십 nm)."""
+    from datalab.gui.main_window import MainWindow
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.open_paths([str(xrd_file)])
+    p = w.peak_tab
+    w.main_tabs.setCurrentWidget(p)
+    p.lo.setText("63")
+    p.hi.setText("67")
+    assert p.run() is not None
+    heads = [p.table.horizontalHeaderItem(i).text() for i in range(p.table.columnCount())]
+    size = p.table.item(0, heads.index("Scherrer 크기")).text()
+    assert size.endswith("nm") and 20 < float(size.split()[0]) < 80, size

@@ -150,6 +150,8 @@ class _Tab(QWidget):
             self.canvas.draw()
 
     def _labels(self, it):
+        if it["kind"] in ("PSA", "LCR"):
+            return self.mw.xy_labels(it["kind"])
         if it["kind"] == "STA":
             return "Temperature (°C)", "DSC (mW/mg)" if it["data"].dsc is not None else "TG (%)"
         return ("H (" + it["data"].h_unit + ")", "M (" + it["data"].m_unit + ")") if it["kind"] == "VSM" \
@@ -473,7 +475,8 @@ class PeakFitTab(_Tab):
         f.addRow("바탕선", self.base)
         f.addRow(go)
         f.addRow(_wrap("w = 반치폭(FWHM), 넓이 = 바탕선 위 적분.\n"
-                        "XRD 판정·Scherrer 결정 크기는 그래프 탭 결과 표(xrdcheck) 값을 쓰세요."))
+                        "XRD 는 맞춘 반치폭으로 Scherrer 결정 크기(xrdcheck 와 같은 식·기기 폭 보정)도 냄.\n"
+                        "Kα2 가 따로 보이는 피크는 피크 수를 2로 두고 Kα1 쪽 값을 쓰세요."))
         self.result = None
         self._layout(c, "피팅 결과")
 
@@ -533,6 +536,10 @@ class PeakFitTab(_Tab):
         heads = ["피크", "중심", "± 중심", "반치폭 w", "± w", "넓이", "± 넓이", "높이"] + ([shape, "± " + shape] if shape else [])
         rows = [[k + 1, p["xc"], p["xc_err"], p["w"], p["w_err"], p["area"], p["area_err"], p["height"]]
                 + ([p[shape], p[shape + "_err"]] if shape else []) for k, p in enumerate(r["peaks"])]
+        if it["kind"] == "XRD":  # 맞춘 반치폭으로 Scherrer 결정 크기(xrdcheck 식·기기 폭 보정)
+            heads.append("Scherrer 크기")
+            for row, p in zip(rows, r["peaks"]):
+                row.append(xrd_an.scherrer_text(p["xc"], p["w"], p["w_err"], it["data"].kalpha1_A))
         rows.append(["R²", r["r2"]] + [""] * (len(heads) - 2))
         _fill_table(self.table, heads, rows)
         self.mw.status.setText(f"피크 피팅 끝: {len(r['peaks'])}개, R² {r['r2']:.4f}")

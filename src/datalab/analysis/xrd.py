@@ -18,3 +18,13 @@ def summary(result) -> dict:
     from xrdcheck.report.excel import summary_row
 
     return {k: v for k, v in summary_row(result, []).items() if v not in (None, "")}
+
+
+def scherrer_text(two_theta: float, fwhm: float, fwhm_err: float | None, wavelength_A: float) -> str:
+    """피크 피팅 탭에서 맞춘 피크(2θ·FWHM, °)의 Scherrer 결정 크기 글 — xrdcheck 식·기기 폭 보정·적용 범위 그대로."""
+    from xrdcheck.analysis.nano import format_size, scherrer
+    from xrdcheck.model import Peak
+    from xrdcheck.settings import load_settings
+
+    pk = Peak(two_theta=two_theta, z=0.0, height=0.0, fwhm=fwhm, area=0.0, level="검출", fwhm_err=fwhm_err)
+    return format_size(scherrer(pk, wavelength_A, load_settings()))
