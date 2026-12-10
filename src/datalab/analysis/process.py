@@ -73,6 +73,13 @@ def apply(x, y, err=None, p: dict | None = None, ref: tuple | None = None):
     return x, y, err
 
 
+def for_calc(p: dict | None) -> dict | None:
+    """해석·계산에 쓸 처리 설정 — 평활화가 「그래프에만」이면 평활화를 뺀다."""
+    if not p or not p.get("smooth_view_only", True):  # 옛 설정(키 없음)도 화면 기본값처럼 그래프만
+        return p
+    return {k: v for k, v in p.items() if k not in ("smooth", "smooth_n", "smooth_order")}
+
+
 def describe(p: dict) -> str:
     """결과 표에 붙일 처리 요약(어떤 값이 원본과 다른지 알 수 있게)."""
     out = []
@@ -85,7 +92,8 @@ def describe(p: dict) -> str:
     if p.get("ref") is not None:
         out.append("기준 빼기" + ("(공통 구간)" if p.get("common_only") else ""))
     if int(p.get("smooth_n") or 0) >= 2 and p.get("smooth"):
-        out.append(("S-G " if p["smooth"] == "sg" else "이동평균 ") + f"{int(p['smooth_n'])}점")
+        out.append(("S-G " if p["smooth"] == "sg" else "이동평균 ") + f"{int(p['smooth_n'])}점"
+                   + ("(그래프만)" if p.get("smooth_view_only", True) else ""))
     return ", ".join(out) or "없음"
 
 

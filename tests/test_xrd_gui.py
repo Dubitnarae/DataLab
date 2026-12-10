@@ -485,3 +485,56 @@ def test_xrd_csv_columns_auto_and_by_hand(qtbot, tmp_path, monkeypatch):
     w.list.selectAll()
     w.xrd_columns_dialog()
     assert np.all(w.items[0]["data"].counts == 75.99) and w.items[0]["data"].meta["xy_columns"] == [0, 1]
+
+
+def test_smooth_view_only(qtbot, xrd_file):
+    """평활화 「그래프에만」(기본): 그래프는 평활화, 해석·계산은 평활화 전 데이터. 끄면 둘 다 평활화."""
+    from datalab.analysis import process as proc_an
+    from datalab.gui.main_window import MainWindow
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.open_paths([str(xrd_file)])
+    it = w.items[0]
+    t = w.process_tab
+    w.main_tabs.setCurrentWidget(t)
+    assert t.sm_view.isChecked()
+    t.sm.setCurrentIndex(2)  # Savitzky-Golay
+    t.sm_n.setValue(11)
+    t.apply()
+    raw = w.raw_xy(it)[1]
+    assert not np.allclose(w.xy(it)[1], raw)  # 그래프는 평활화
+    assert np.allclose(w.xy(it, calc=True)[1], raw)  # 계산은 원본
+    assert "그래프만" in proc_an.describe(it["proc"])
+    assert xrd_an.summary(it["xrd_proc"]) == xrd_an.summary(it["xrd_result"])  # 판정도 평활화 전 데이터로
+    t.sm_view.setChecked(False)
+    t.apply()
+    assert not np.allclose(w.xy(it, calc=True)[1], raw)
+    assert proc_an.for_calc({"smooth": "sg", "smooth_n": 5}) == {}  # 옛 설정(키 없음)도 그래프만
+
+
+def test_close_asks_to_save(qtbot, tmp_path, xrd_file, monkeypatch):
+    """PSA 뷰어처럼: DB에 저장 안 한 시료가 있으면 닫을 때 저장/저장 안 함/취소."""
+    from PySide6.QtWidgets import QMessageBox
+    from datalab.gui.main_window import MainWindow
+
+    B = QMessageBox.StandardButton
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.db_root = tmp_path / "db"
+    w.show()
+    w.open_paths([str(xrd_file)])
+    asked = []
+    answer = [B.Cancel]
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2]) or answer[0])
+    assert not w.close() and w.isVisible() and "그래프 시료 1개" in asked[-1]
+    answer[0] = B.Save
+    assert w.close() and w.items[0]["saved"] and (w.db_root / "datalab.sqlite").exists()
+
+    w2 = MainWindow()
+    qtbot.addWidget(w2)
+    w2.show()
+    w2.open_paths([str(xrd_file)])
+    answer[0] = B.Discard
+    n = len(asked)
+    assert w2.close() and len(asked) == n + 1

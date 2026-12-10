@@ -645,7 +645,7 @@ class MainWindow(QMainWindow):
         endo = self.sta_dir.currentText() == "흡열"
         n = 0
         for it in items:
-            x, y, _ = self.xy(it)
+            x, y, _ = self.xy(it, calc=True)
             it["sta_ranges"] = sta_an.auto_ranges(x, y, it["data"].exo, endo)
             n += len(it["sta_ranges"])
         self._load_line()  # 고른 시료의 구간 칸도 새 값으로
@@ -739,7 +739,7 @@ class MainWindow(QMainWindow):
                 errors.append(str(e))
                 continue
             item = {"kind": kind, "name": (names or {}).get(str(f)) or getattr(data, "sample_id", None)
-                    or data.sample_name, "data": data}
+                    or data.sample_name, "data": data, "saved": str(f) in (names or {})}  # DB 에서 연 사본은 저장된 것
             if kind == "XRD":
                 self.status.setText(f"XRD 해석 중: {f.name}")
                 QApplication.processEvents()
@@ -758,13 +758,16 @@ class MainWindow(QMainWindow):
         else:
             self._fill_list()
 
-    def save_to_db(self) -> tuple[int, int]:
-        """체크한 시료의 원본·해석 결과를 DB에 기록한다. VSM 결과는 보정(오프셋·배경)·데이터 처리 전 원본 값.
+    def save_to_db(self, items: list | None = None) -> tuple[int, int]:
+        """체크한 시료(items 를 주면 그 시료)의 원본·해석 결과를 DB에 기록한다. VSM 결과는 보정(오프셋·배경)·데이터 처리 전 원본 값.
         워크시트 열 계산으로 만든 시료는 원본 파일이 같아 원래 결과를 덮으므로 뺀다. 돌려줌: (새로, 갱신)."""
-        if self.main_tabs.currentWidget() is self.sem_tab:  # Ctrl+D
+        if not isinstance(items, list):  # 메뉴 triggered 는 bool 을 넘김
+            items = None
+        if items is None and self.main_tabs.currentWidget() is self.sem_tab:  # Ctrl+D
             return self.sem_tab.save_db(), 0
         # PSA 는 뺌: PSA 뷰어 library.json 이 PSA 의 DB 이고, .mea 하나에 기록이 여럿이라 원본 SHA 하나 = 측정 하나에 안 맞음
-        sel = [it for it in self.checked() if not it.get("derived") and it["kind"] != "PSA"]
+        sel = items if items is not None else \
+            [it for it in self.checked() if not it.get("derived") and it["kind"] != "PSA"]
         if not sel:
             self.status.setText("PSA 는 PSA 뷰어 목록에 이미 저장돼 있습니다" if self.checked()
                                 else "DB에 저장할 시료를 체크하세요")
@@ -794,6 +797,7 @@ class MainWindow(QMainWindow):
                     args = list(xrd_auto.measurement(d.source_path, d, it["xrd_result"]))
                     args[2] = it["name"]  # 화면에서 고친 표시 이름
                 _, is_new = store.add_measurement(*args)
+                it["saved"] = True
                 if it["kind"] == "STA":
                     from datalab.analysis import link
                     store.fill_sample(it["name"], *link.lot_stage(d.path, it["name"]))
@@ -814,7 +818,34 @@ class MainWindow(QMainWindow):
         self._db_dlg = DbDialog(self, getattr(self, "db_root", db.DATA_DIR))
         self._db_dlg.show()
 
+    def unsaved(self) -> list[dict]:
+        """DB에 저장하지 않은 그래프 탭 시료(PSA·워크시트로 만든 시료는 DB에 안 넣으므로 뺌).
+        shortcut: 저장 뒤 이름·피크 구간을 고친 것은 저장한 것으로 봄 — 필요하면 고칠 때 saved 를 지움."""
+        return [it for it in self.items if not it.get("saved") and not it.get("derived") and it["kind"] != "PSA"]
+
+    def confirm_close(self) -> bool:
+        """저장 안 한 것이 있으면 PSA 뷰어처럼 묻는다(저장/저장 안 함/취소). 닫아도 되면 True."""
+        g, s = self.unsaved(), self.sem_tab.unsaved()
+        if (g or s) and self.isVisible():
+            what = ", ".join(t for t in (f"그래프 시료 {len(g)}개" if g else "", f"SEM 사진 {len(s)}장" if s else "") if t)
+            B = QMessageBox.StandardButton
+            ans = QMessageBox.question(self, "DataLab 닫기", f"DB에 저장하지 않은 것이 있습니다: {what}\n저장하고 닫을까요?",
+                                       B.Save | B.Discard | B.Cancel, B.Save)
+            if ans == B.Cancel:
+                return False
+            if ans == B.Save:
+                if g:
+                    self.save_to_db(g)
+                if s:
+                    self.sem_tab.save_db(s)
+                if self.unsaved() or self.sem_tab.unsaved():  # 저장 실패·이름 입력 취소 — 닫지 않음
+                    return False
+        return True
+
     def closeEvent(self, e):
+        if not getattr(self, "_close_ok", False) and not self.confirm_close():
+            e.ignore()
+            return
         self.sem_tab.stop()  # 재는 중인 스레드가 끝난 뒤 닫기
         super().closeEvent(e)
 
@@ -980,10 +1011,11 @@ class MainWindow(QMainWindow):
             return d.freq[o], d.cols.get(self.lcr_y.currentText(), np.full(d.freq.size, np.nan))[o], None
         return d.two_theta, d.counts, np.sqrt(np.clip(d.counts, 0, None))
 
-    def xy(self, it: dict):
-        """데이터 처리 탭 설정(구간·뺀 점·기준 빼기·평활화)을 적용한 (x, y, 오차). 원본은 그대로."""
+    def xy(self, it: dict, calc: bool = False):
+        """데이터 처리 탭 설정(구간·뺀 점·기준 빼기·평활화)을 적용한 (x, y, 오차). 원본은 그대로.
+        calc=True: 해석·계산용 — 평활화가 「그래프에만」이면 평활화는 빼고."""
         x, y, e = self.raw_xy(it)
-        p = it.get("proc")
+        p = proc_an.for_calc(it.get("proc")) if calc else it.get("proc")
         if not p:
             return x, y, e
         ref = p.get("ref")
@@ -998,16 +1030,17 @@ class MainWindow(QMainWindow):
         data, rows = [], []
         for it in sel:
             d = it["data"]
-            h0, m0, e0 = self.xy(it)  # 처리(구간·뺀 점 등) 적용 — 해석 값도 이 데이터로
+            h0, m0, e0 = self.xy(it)  # 그래프용(처리 전부 적용)
+            hc, mc, _ = self.xy(it, calc=True)  # 해석 값용 — 「그래프에만」 평활화는 빼고
             scale = k if d.h_unit == "Oe" else 1.0
             hu, mu = ("kA/m" if ka and d.h_unit == "Oe" else d.h_unit), d.m_unit
-            chi = vsm_an.high_field_slope(h0 - off, m0, self.bg_frac.value() / 100) if self.bg.isChecked() else None
+            chi = vsm_an.high_field_slope(hc - off, mc, self.bg_frac.value() / 100) if self.bg.isChecked() else None
             m = m0 - (chi or 0) * (h0 - off)
             hp = (h0 - off) * scale
             kw = {**it.get("style", {}), "err": e0 if self.err.isChecked() and not deriv else None}
             data.append((it["name"], hp, vsm_an.dmdh(hp, m, int(self.smooth.value())) if deriv else m, kw))
-            raw = vsm_an.analyze_loop(h0, m0)
-            r = vsm_an.analyze_loop(h0, m0, off, chi or 0) if off or chi else raw
+            raw = vsm_an.analyze_loop(hc, mc)
+            r = vsm_an.analyze_loop(hc, mc, off, chi or 0) if off or chi else raw
             if it.get("proc"):  # 장비 값 대조는 장비가 본 원본 그대로와
                 raw_dev = vsm_an.analyze_loop(d.h, d.m)
             else:
@@ -1039,7 +1072,7 @@ class MainWindow(QMainWindow):
         d = it["data"]
         if d.dsc is None:
             return []
-        x, y, _ = self.xy(it)
+        x, y, _ = self.xy(it, calc=True)
         t = np.interp(x, d.temp, d.time_min) if it.get("proc") else d.time_min  # 처리로 점이 빠지면 시간도 맞춤(승온 구간 기준)
         out = []
         for lo, hi in it.get("sta_ranges", []):
@@ -1242,6 +1275,9 @@ class MainWindow(QMainWindow):
                 return
             QMessageBox.information(self, "업데이트",
                                     f"v{rel.version}을 설치합니다. 프로그램이 잠시 닫혔다가 새 버전으로 다시 열립니다.")
+            if not self.confirm_close():  # 설치 스크립트를 띄우기 전에 물어야 '취소'가 안전함
+                return
+            self._close_ok = True
             updater.launch_apply(Path(app_dir), updater.install_dir())
             self.close()
             QApplication.quit()

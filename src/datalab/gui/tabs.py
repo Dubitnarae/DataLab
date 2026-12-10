@@ -233,9 +233,12 @@ class ProcessTab(_Tab):
         self.sm_o.setValue(2)
         gf.addRow("방법", self.sm)
         gf.addRow("창(점)", _row(self.sm_n, QLabel("다항 차수(S-G)"), self.sm_o))
+        self.sm_view = QCheckBox("그래프에만 적용(판정·피크·결정 크기·피팅 등 계산은 평활화 전 데이터로)")
+        self.sm_view.setChecked(True)
+        gf.addRow(self.sm_view)
         v.addWidget(g)
 
-        apply_b = QPushButton("적용 — 그래프·해석 값에 반영")
+        apply_b = QPushButton("적용 — 그래프·해석 값에 반영(「그래프에만」 평활화 빼고)")
         theme.primary(apply_b)
         apply_b.clicked.connect(self.apply)
         clear_b = QPushButton("이 시료 처리 모두 해제")
@@ -282,7 +285,7 @@ class ProcessTab(_Tab):
     def _target_changed(self):
         it = self.item()
         p = (it or {}).get("proc") or {}
-        ws = (self.xmin, self.xmax, self.ref, self.common, self.sm, self.sm_n, self.sm_o)
+        ws = (self.xmin, self.xmax, self.ref, self.common, self.sm, self.sm_n, self.sm_o, self.sm_view)
         for w in ws:
             w.blockSignals(True)
         self.xmin.setText("" if p.get("xmin") is None else f"{p['xmin']:g}")
@@ -296,6 +299,7 @@ class ProcessTab(_Tab):
         self.sm.setCurrentIndex({"aav": 1, "sg": 2}.get(p.get("smooth"), 0))
         self.sm_n.setValue(int(p.get("smooth_n") or 5))
         self.sm_o.setValue(int(p.get("smooth_order") or 2))
+        self.sm_view.setChecked(bool(p.get("smooth_view_only", True)))
         for w in ws:
             w.blockSignals(False)
         self._drop = set(p.get("drop", ()))
@@ -319,7 +323,7 @@ class ProcessTab(_Tab):
             p["common_only"] = self.common.isChecked()
         if self.sm.currentIndex():
             p.update(smooth="aav" if self.sm.currentIndex() == 1 else "sg", smooth_n=self.sm_n.value(),
-                     smooth_order=self.sm_o.value())
+                     smooth_order=self.sm_o.value(), smooth_view_only=self.sm_view.isChecked())
         return p
 
     def _processed(self, it, p):
@@ -403,8 +407,8 @@ class ProcessTab(_Tab):
             it.pop("proc", None)
         it.pop("xrd_proc", None)
         if it["kind"] == "XRD" and p:
-            x, y, _ = self._processed(it, p)
-            try:  # XRD 판정·피크도 처리한 데이터로 다시(xrdcheck)
+            x, y, _ = self._processed(it, proc_an.for_calc(p))
+            try:  # XRD 판정·피크도 처리한 데이터로 다시(xrdcheck) — 「그래프에만」 평활화는 빼고
                 it["xrd_proc"] = xrd_an.analyze(dataclasses.replace(it["data"], two_theta=x, counts=y))
             except Exception as e:
                 QMessageBox.warning(self, "XRD 다시 해석 실패", f"그래프만 처리한 데이터로 그리고, 결과 표는 원본 해석입니다.\n{e}")
@@ -424,7 +428,7 @@ class ProcessTab(_Tab):
         it = self.item()
         if it is None:
             return
-        x, y, _ = self.mw.xy(it)
+        x, y, _ = self.mw.xy(it, calc=True)
         r = proc_an.integrate(x, y, _num(self.ilo), _num(self.ihi), self.area.currentIndex() == 1)
         _fill_table(self.table, ["항목", "값"], [["면적", r["area"]], ["최대 높이", r["y_max"]],
                                               ["최대 높이 X", r["x_at_max"]], ["반치폭", r["fwhm"]], ["점 수", r["n"]]])
@@ -439,7 +443,7 @@ class ProcessTab(_Tab):
         except ValueError:
             self.mw.status.setText("X 값은 쉼표로 나눈 숫자로 넣으세요.")
             return
-        x, y, _ = self.mw.xy(it)
+        x, y, _ = self.mw.xy(it, calc=True)
         r = proc_an.interp_at(x, y, xs, "spline" if self.imeth.currentIndex() else "linear")
         _fill_table(self.table, ["X", *r], [[xv, *(float(v[i]) for v in r.values())] for i, xv in enumerate(xs)])
 
@@ -497,7 +501,7 @@ class PeakFitTab(_Tab):
         it = self.item()
         if it is None:
             return None
-        x, y, _ = self.mw.xy(it)
+        x, y, _ = self.mw.xy(it, calc=True)
         lo, hi = _num(self.lo), _num(self.hi)
         sel = np.ones(x.size, bool)
         if lo is not None:
@@ -595,7 +599,7 @@ class SatFitTab(_Tab):
         it = self.item()
         if it is None:
             return None
-        h, m, _ = self.mw.xy(it)
+        h, m, _ = self.mw.xy(it, calc=True)
         lang = self.model.currentIndex() == 0
         try:
             r = fit_an.fit_langevin(h, m) if lang else fit_an.fit_saturation(

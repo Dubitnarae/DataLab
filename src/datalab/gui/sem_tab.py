@@ -419,16 +419,20 @@ class SemTab(QWidget):
                 store.close()
             if saved:
                 meta = saved[0]["meta"]
-                photo.update(result=sem.from_saved(meta), kind=meta["kind"], name=saved[0]["file_name"],
+                photo.update(result=sem.from_saved(meta), kind=meta["kind"], name=saved[0]["file_name"], saved=True,
                              um_manual=meta.get("um_manual"), source=meta.get("source_path"))
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as e:
             self.mw.status.setText(f"SEM 저장본을 못 읽어 다시 잽니다: {path.name} — {e}")
         return photo
 
     # ------------------------------------------------------------ DB
-    def save_db(self) -> int:
-        """고른 사진 중 다 잰 것을 저장. 시료 이름은 사진 폴더 이름(한 폴더면 물어봄). 돌려줌: 저장한 수."""
-        todo = [self.photos[i] for i in self._selected_rows()]
+    def unsaved(self) -> list[dict]:
+        """다 쟀는데 DB에 저장하지 않은 사진. shortcut: 저장 뒤 손 수정한 것은 저장한 것으로 봄."""
+        return [p for p in self.photos if p["result"] and p["kind"] in sem.MEASURED_KINDS and not p.get("saved")]
+
+    def save_db(self, todo: list | None = None) -> int:
+        """고른 사진(todo 를 주면 그 사진) 중 다 잰 것을 저장. 시료 이름은 사진 폴더 이름(한 폴더면 물어봄). 돌려줌: 저장한 수."""
+        todo = todo if isinstance(todo, list) else [self.photos[i] for i in self._selected_rows()]
         todo = [p for p in todo if p["result"] and p["kind"] in sem.MEASURED_KINDS]
         if not todo:
             self.mw.status.setText("다 잰 사진을 목록에서 고르세요.")
@@ -448,6 +452,7 @@ class SemTab(QWidget):
                     sample = (name or p["path"].parent.name).strip()
                     save_photo(store, p, sample, self.opts())
                     p["sha"] = db.sha256(p["path"])
+                    p["saved"] = True
                     store.fill_sample(sample, *link.lot_stage(p["path"], sample))
                     saved += 1
             finally:
