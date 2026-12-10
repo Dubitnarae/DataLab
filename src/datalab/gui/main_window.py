@@ -952,10 +952,7 @@ class MainWindow(QMainWindow):
                       it.get("style", {})) for it, c in zip(sel, cs)]
             panels = figures.draw_bars(fig, items, cats, cs[0].ylabel if cs else "Content")
         else:
-            # XPS 식각 단계별 스펙트럼은 전 단계를 겹쳐 그림
-            # shortcut: 단계 곡선에는 데이터 처리 탭(구간·평활화 등)이 안 걸림, 요청 오면 단계마다 proc_an.apply
-            items = [(it["name"], *self.xy(it)[:2],
-                      {**it.get("style", {}), **({"levels": c.meta["levels"]} if c.meta.get("levels") else {})})
+            items = [(it["name"], *self.xy(it)[:2], {**it.get("style", {}), **self._levels(it, c)})
                      for it, c in zip(sel, cs)]
             first = cs[0] if cs else None
             panels = figures.draw_xy(fig, items, first.xlabel if first else "", first.ylabel if first else "", layout,
@@ -972,6 +969,14 @@ class MainWindow(QMainWindow):
                           if k.startswith(f"{c.path.stem} · {str(c.meta.get('specimen', '')).split('_')[0].strip()} ")), {})
                 row.update({f"시료 평균 {k}": v for k, v in g.items() if k != "시료"})
         return rows, panels
+
+    def _levels(self, it: dict, c) -> dict:
+        """XPS 식각 단계별 스펙트럼: 전 단계를 겹쳐 그리게 {"levels": …}, 단계마다 데이터 처리 탭 설정을 같이 적용."""
+        lv = c.meta.get("levels")
+        if not lv:
+            return {}
+        ys = [self.xy(it, y=lv["y"][:, j])[1] for j in range(lv["y"].shape[1])]
+        return {"levels": {**lv, "y": np.column_stack(ys)}}
 
     def xy_labels(self, kind: str) -> tuple[str, str]:
         """PSA·LCR 축 제목(분석 탭도 씀)."""
@@ -1052,10 +1057,12 @@ class MainWindow(QMainWindow):
             return d.freq[o], d.cols.get(self.lcr_y.currentText(), np.full(d.freq.size, np.nan))[o], None
         return d.two_theta, d.counts, np.sqrt(np.clip(d.counts, 0, None))
 
-    def xy(self, it: dict, calc: bool = False):
+    def xy(self, it: dict, calc: bool = False, y=None):
         """데이터 처리 탭 설정(구간·뺀 점·기준 빼기·평활화)을 적용한 (x, y, 오차). 원본은 그대로.
-        calc=True: 해석·계산용 — 평활화가 「그래프에만」이면 평활화는 빼고."""
-        x, y, e = self.raw_xy(it)
+        calc=True: 해석·계산용 — 평활화가 「그래프에만」이면 평활화는 빼고.
+        y: 시료 원본 y 대신 같은 x 위의 다른 y(XPS 식각 단계 곡선)에 같은 처리를."""
+        x, y0, e = self.raw_xy(it)
+        y, e = (y0, e) if y is None else (y, None)
         p = proc_an.for_calc(it.get("proc")) if calc else it.get("proc")
         if not p:
             return x, y, e

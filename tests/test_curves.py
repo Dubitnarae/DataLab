@@ -172,12 +172,8 @@ def test_xps_depth_profile(tmp_path):
     assert cs[0].summary["산화층 반감 위치"] == pytest.approx(4 * 3.5, abs=1)  # 초 단위(≈20)가 아니라 nm
 
 
-def test_xps_etch_levels(tmp_path):
-    """「…_depth_3D.xlsx」: 시트마다 식각 단계별 스펙트럼 — 곡선 y 는 첫 단계, meta levels 에 전 단계, 그림은 단계 수만큼 선."""
+def xps_3d(tmp_path):
     import openpyxl
-    from matplotlib.figure import Figure
-
-    from datalab.plot import figures
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -192,7 +188,16 @@ def test_xps_etch_levels(tmp_path):
         ws.append([float(be), None, 4000 * g, 3000 * g, 2000 * g])
     p = tmp_path / "LLZO_depth_3D.xlsx"
     wb.save(p)
-    kind, (c,) = load_any(p)
+    return p
+
+
+def test_xps_etch_levels(tmp_path):
+    """「…_depth_3D.xlsx」: 시트마다 식각 단계별 스펙트럼 — 곡선 y 는 첫 단계, meta levels 에 전 단계, 그림은 단계 수만큼 선."""
+    from matplotlib.figure import Figure
+
+    from datalab.plot import figures
+
+    kind, (c,) = load_any(xps_3d(tmp_path))
     assert kind == "XPS" and c.sample_name == "LLZO · O1s" and c.y.max() == pytest.approx(4000, rel=0.05)
     lv = c.meta["levels"]
     assert lv["values"] == [0, 5, 10] and lv["y"].shape == (20, 3) and lv["unit"] == "s"
@@ -337,3 +342,18 @@ def test_vsm_auto_run(tmp_path):
         store.close()
     assert vsm_auto.auto_run(folder.parent, data) == 0
     assert "이미 있음 1" in (data / "VSM_자동처리.log").read_text(encoding="utf-8").splitlines()[-1]
+
+
+def test_gui_xps_levels_processed(qtbot, tmp_path):
+    """데이터 처리 탭 설정(구간·평활화)이 겹친 식각 단계 곡선에도 똑같이 걸림."""
+    from datalab.gui.main_window import MainWindow
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.open_paths([str(xps_3d(tmp_path))])
+    it = w.checked()[0]
+    it["proc"] = {"xmin": 529.0, "xmax": 533.0, "smooth": "aav", "smooth_n": 3}
+    x = w.xy(it)[0]
+    lv = w._levels(it, it["data"])["levels"]
+    assert lv["y"].shape == (x.size, 3) and x.size < 20
+    assert np.allclose(lv["y"][:, 0], w.xy(it)[1])  # 첫 단계 = 시료 곡선과 같은 처리
