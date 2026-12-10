@@ -7,12 +7,17 @@
 식각 단계별 스펙트럼(「…_depth_3D.xlsx」 「O1s Snap」 시트): 「Binding Energy (E)」 위에 「Etch Time (EtchTime)\\s」 줄(단계별 값),
 아래 값 줄이 [BE, 빈칸, 단계1, 단계2 …]. 곡선 y 는 첫 단계(표면), meta["levels"] 에 전 단계를 담아 그래프가 겹쳐 그림.
 옛 .xls 는 스캔 시트가 같고, 피크 표는 「Titles」 시트에 survey scan·narrow scan 두 덩어리로 있다.
-Avantage 원본(.VGD, OLE)과 같은 폴더의 .xml(차트 모양 정보뿐)은 읽지 않는다.
+Avantage 원본 .VGD(OLE 복합 파일, 「….DATA」 폴더 안 스캔 하나): VGData = 8바이트 실수, 모든 스캔을 합친 계수,
+VGSpaceAxes = 축 하나 [26: 점 수 u32, 30: 시작 운동 에너지 f64, 38: 간격 f64]. 결합 에너지 = hν − 운동 에너지.
+속성 스트림(이름 끝 「Q5nw4m3lIjudbfwyAayojlptCa」)의 305 = 머무는 시간(s), 306 = 스캔 횟수, 404 = 패스 에너지(eV).
+Counts/s = 계수 / (머무는 시간 × 스캔 횟수) — Avantage 엑셀 내보내기 값과 같음.
+같은 폴더의 .xml(차트 모양 정보뿐)은 읽지 않는다.
 """
 
 from __future__ import annotations
 
 import re
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -133,6 +138,69 @@ def _profiles(path: Path, wb, base: str) -> list[Curve]:
     return [Curve(path, f"{base} · {el}", x, y, xl.capitalize(), "Concentration (at.%)",
                   depth_summary(x, y, el), {"element": el})
             for el, y in cols.items() if np.nanmax(y) > 0]  # 전부 0 인 원소는 뺌
+
+
+AL_KA = 1486.68  # eV. shortcut: 광원을 Al Kα 로 고정(NAS 파일 전부 Al K Alpha), 다른 광원 원본이 오면 속성에서 읽기
+
+
+_PROPS = "Q5nw4m3lIjudbfwyAayojlptCa"
+
+
+def _vgd_props(f) -> dict[int, float]:
+    """Avantage 속성 집합에서 숫자(VT_I4·VT_R4·VT_R8)만. olefile.getproperties 는 VT_R4 를 못 읽어 직접 푼다."""
+    st = next((s for s in f.listdir() if len(s) == 1 and s[0].endswith(_PROPS)), None)
+    if st is None:
+        return {}
+    d = f.openstream(st).read()
+    out = {}
+    try:
+        so = struct.unpack_from("<I", d, 44)[0]
+        for i in range(struct.unpack_from("<I", d, so + 4)[0]):
+            pid, o = struct.unpack_from("<II", d, so + 8 + 8 * i)
+            fmt = {3: "<i", 4: "<f", 5: "<d"}.get(struct.unpack_from("<H", d, so + o)[0])
+            if fmt:
+                out[pid] = struct.unpack_from(fmt, d, so + o + 4)[0]
+    except struct.error:  # 잘린 속성 — 있는 것만
+        pass
+    return out
+
+
+def read_vgd(path: str | Path) -> list[Curve]:
+    """Avantage 원본 스캔 하나. 「O1s Scan_0.VGD」처럼 꼬리 번호가 붙은 사본(보정·피팅본)은 이름 끝에 #번호."""
+    import olefile
+
+    path = Path(path)
+    if not olefile.isOleFile(str(path)):
+        raise ValueError(f"Avantage VGD 파일이 아닙니다: {path.name}")
+    with olefile.OleFileIO(str(path)) as f:
+        if not (f.exists("VGData") and f.exists("VGSpaceAxes")):
+            raise ValueError(f"VGD 안에 스펙트럼이 없습니다: {path.name}")
+        y = np.frombuffer(f.openstream("VGData").read(), "<f8").astype(float)
+        sa = f.openstream("VGSpaceAxes").read()
+        pr = _vgd_props(f)
+    naxes = struct.unpack_from("<I", sa, 4)[0] if len(sa) >= 8 else 0
+    if naxes != 1 or len(sa) < 46:
+        raise ValueError(f"다차원(깊이·지도) VGD 는 아직 못 읽습니다: {path.name}")
+    n, ke0, step = struct.unpack_from("<Idd", sa, 26)
+    if n != y.size:
+        raise ValueError(f"VGD 점 수가 맞지 않습니다({n} ≠ {y.size}): {path.name}")
+    x = AL_KA - (ke0 + step * np.arange(n))
+    m = re.match(r"(.*?)(?:_(\d+))?$", path.stem)
+    reg, tail = _region(m.group(1)), m.group(2)
+    base = re.sub(r"(-csc-fit)?\.DATA$", "", path.parent.name, flags=re.I)
+    dwell, scans = pr.get(305), pr.get(306)
+    cps = bool(dwell and scans and dwell > 0 and scans > 0)
+    if cps:
+        y = y / (float(np.float32(dwell)) * scans)  # 저장값 float32(0.05 → 0.0500000007) 그대로 — 장비 프로그램과 같은 계산
+    u = "Counts/s" if cps else "Counts"
+    k = int(np.nanargmax(y))
+    row = {f"최대 {u}": float(y[k]), "최대 위치 BE (eV)": round(float(x[k]), 2), "점 수": int(n)}
+    if cps:
+        row.update({"스캔 횟수": int(scans), "머무는 시간 (s)": round(float(dwell), 4)})
+    if pr.get(404):
+        row["패스 에너지 (eV)"] = round(float(pr[404]), 1)
+    return [Curve(path, f"{base} · {reg}" + (f" #{tail}" if tail else ""), x, y, "Binding energy (eV)",
+                  f"Intensity ({u.lower()})", row, {"hv": AL_KA}, invert_x=True)]
 
 
 def peak_table(wb) -> list[dict]:

@@ -32,7 +32,7 @@ from datalab.plot import figures
 APP_TITLE = "DataLab"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".dm3"}  # SEM 탭에서 엶(.dm3 은 그래프 탭 TEM 에도)
 NO_DB = {"PSA", *curve_io.KINDS}  # DB 에 저장하지 않는 종류(파일 하나에 측정이 여럿 — io/curve.py)
-OPEN_FILTER = ("데이터·SEM·TEM 사진 (*.csv *.txt *.dat *.xy *.xrdml *.rasx *.xlsx *.xls *.dm3 *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
+OPEN_FILTER = ("데이터·SEM·TEM 사진 (*.csv *.txt *.dat *.xy *.xrdml *.rasx *.xlsx *.xls *.vgd *.dm3 *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
                ";;모든 파일 (*)")
 TEMPLATE_DIR = Path.home() / "Documents" / "DataLab_Data" / "templates"  # CLAUDE.md: 사용자 데이터는 문서\DataLab_Data
 SAVE_FILTER = "PNG 600 dpi (*.png);;SVG 벡터 (*.svg);;PDF 벡터 (*.pdf);;EPS 벡터 (*.eps);;TIFF 600 dpi (*.tif)"

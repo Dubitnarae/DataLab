@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "datalab"
-version = "0.16.4"
+version = "0.16.5"
 description = "R&D 데이터 해석·그래프 — VSM·XRD 해석, 논문·PPT용 그래프"
 authors = [{ name = "KIM YEONGDO" }]
 requires-python = ">=3.12"
@@ -14,6 +14,7 @@ dependencies = [
     "matplotlib>=3.8",
     "openpyxl>=3.1",
     "xlrd>=2.0",
+    "olefile>=0.46",
     "PySide6>=6.6",
     # SEM 사진 해석(analysis/sem.py): 입자 원 검출·윤곽, 눈금 숫자 OCR
     "opencv-python-headless>=4.10",

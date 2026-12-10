@@ -357,3 +357,57 @@ def test_gui_xps_levels_processed(qtbot, tmp_path):
     lv = w._levels(it, it["data"])["levels"]
     assert lv["y"].shape == (x.size, 3) and x.size < 20
     assert np.allclose(lv["y"][:, 0], w.xy(it)[1])  # 첫 단계 = 시료 곡선과 같은 처리
+
+
+def test_xps_vgd(tmp_path, monkeypatch):
+    """Avantage 원본 .VGD: 계수 ÷ (머무는 시간 × 스캔 횟수) = counts/s, 결합 에너지 = 1486.68 − 운동 에너지.
+    olefile 은 쓰기를 못 해서 OLE 안 스트림만 가짜로."""
+    import olefile
+
+    from datalab.io import xps as xps_io
+
+    n, ke0, step = 5, 941.48, 0.1
+    counts = np.array([10.0, 20, 40, 20, 10])
+    space = bytes(8) + bytes(18) + struct.pack("<Idd", n, ke0, step) + bytes(5)
+    space = space[:4] + struct.pack("<I", 1) + space[8:]
+    vals = [(305, 4, struct.pack("<f", 0.05)), (306, 3, struct.pack("<i", 20)), (404, 5, struct.pack("<d", 50.0))]
+    so, body, offs = 48, b"", []
+    for pid, t, v in vals:
+        offs.append((pid, 8 + 8 * len(vals) + len(body)))
+        body += struct.pack("<I", t) + v
+    sec = struct.pack("<II", 8 + 8 * len(vals) + len(body), len(vals)) + b"".join(struct.pack("<II", *o) for o in offs) + body
+    props = bytes(44) + struct.pack("<I", so) + sec
+    streams = {"VGData": counts.astype("<f8").tobytes(), "VGSpaceAxes": space, "\x05" + xps_io._PROPS: props}
+
+    class Fake:
+        def __init__(self, _):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def exists(self, s):
+            return s in streams
+
+        def listdir(self):
+            return [[s] for s in streams]
+
+        def openstream(self, s):
+            import io
+
+            return io.BytesIO(streams[s[0] if isinstance(s, list) else s])
+
+    d = tmp_path / "after DOE-1-csc-fit.DATA"
+    d.mkdir()
+    p = d / "O1s Scan_0.VGD"
+    p.write_bytes(b"x")
+    monkeypatch.setattr(olefile, "isOleFile", lambda _: True)
+    monkeypatch.setattr(olefile, "OleFileIO", Fake)
+    kind, (c,) = load_any(p)
+    assert kind == "XPS" and c.sample_name == "after DOE-1 · O1s #0" and c.invert_x
+    assert c.x[0] == pytest.approx(545.2) and c.x[-1] == pytest.approx(544.8)
+    assert c.y[2] == pytest.approx(40 / (0.05 * 20), rel=1e-6)
+    assert c.summary["스캔 횟수"] == 20 and c.summary["패스 에너지 (eV)"] == 50.0
