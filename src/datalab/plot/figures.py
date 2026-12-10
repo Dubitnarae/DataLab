@@ -66,7 +66,7 @@ MARKERS = {"없음": "", "○": "o", "□": "s", "△": "^", "◇": "D", "×": "
 STACK = "세로 쌓기(시료마다 한 칸)"
 LAYOUTS = {"한 그래프": (1, 1), "세로 2패널": (2, 1), "가로 2패널": (1, 2), "4패널(2×2)": (2, 2), "9패널(3×3)": (3, 3),
            STACK: None}
-_NOT_PLOT = ("panel", "right", "err")  # 시료 style 중 선 모양이 아닌 값(배치·오차 막대)
+_NOT_PLOT = ("panel", "right", "err", "levels")  # 시료 style 중 선 모양이 아닌 값(배치·오차 막대)
 
 
 def _panels(fig: Figure, items: list, layout: str) -> tuple[list, list]:
@@ -309,7 +309,10 @@ def draw_xy(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]], 
     logx: 가로 로그(PSA·LCR), invert_x: 큰 값이 왼쪽(XPS 결합 에너지)."""
     panels, axs = _panels(fig, items, layout)
     for k, ((name, x, y, kw), ax) in enumerate(zip(items, axs)):
-        _plot(ax, name, x, y, kw, k)
+        if kw.get("levels"):
+            _levels(ax, name, x, kw["levels"])
+        else:
+            _plot(ax, name, x, y, kw, k)
     for p in panels:
         for a in _siblings(p):
             if logx:
@@ -321,6 +324,17 @@ def draw_xy(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]], 
     _labels(panels, xlabel, ylabel, layout == STACK)
     _hide_empty(panels, axs)
     return panels
+
+
+def _levels(ax, name, x, lv: dict) -> None:
+    """XPS 식각 단계별 스펙트럼: 단계마다 선 하나, 색은 처음(보라)→끝(노랑) viridis, 범례는 처음·끝 단계만."""
+    import matplotlib
+
+    y, v = lv["y"], lv["values"]
+    cmap, n = matplotlib.colormaps["viridis"], y.shape[1]
+    for j in range(n):
+        lab = f"{name} — {lv['label']} {v[j]:.4g} {lv['unit']}".rstrip() if j in (0, n - 1) else "_nolegend_"
+        ax.plot(x, y[:, j], color=cmap(j / max(n - 1, 1)), lw=0.8, label=lab)
 
 
 def draw_bars(fig: Figure, items: list[tuple[str, np.ndarray, dict]], cats: list[str], ylabel: str,

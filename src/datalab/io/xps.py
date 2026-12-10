@@ -4,6 +4,8 @@
 「Peak Table」 시트: Name·Start BE·Peak BE·End BE·Height CPS·FWHM eV·Area·Atomic %.
 깊이 분포(「…_depth.xlsx」): 「Atomic % Profile」 시트의 「Peaks (P)\\Peaks」 머리줄 오른쪽이 원소, 다음 줄이
 가로축 이름(Etch Depth·Etch Time …), 그다음 단위 줄 아래가 값. 원소마다 곡선 하나(깊이 nm 가 있는 시트를 먼저).
+식각 단계별 스펙트럼(「…_depth_3D.xlsx」 「O1s Snap」 시트): 「Binding Energy (E)」 위에 「Etch Time (EtchTime)\\s」 줄(단계별 값),
+아래 값 줄이 [BE, 빈칸, 단계1, 단계2 …]. 곡선 y 는 첫 단계(표면), meta["levels"] 에 전 단계를 담아 그래프가 겹쳐 그림.
 옛 .xls 는 스캔 시트가 같고, 피크 표는 「Titles」 시트에 survey scan·narrow scan 두 덩어리로 있다.
 Avantage 원본(.VGD, OLE)과 같은 폴더의 .xml(차트 모양 정보뿐)은 읽지 않는다.
 """
@@ -68,15 +70,30 @@ def is_xps(path: str | Path) -> bool:
         wb.close()
 
 
-def _scan(ws) -> tuple[np.ndarray, np.ndarray] | None:
-    x, y, on = [], [], False
+def _scan(ws) -> tuple[np.ndarray, np.ndarray, dict | None] | None:
+    """(BE, 첫 단계 Counts/s, 단계 정보 또는 None). 단계 정보: {"label": "Etch Time", "unit": "s", "values": [...], "y": (점 수, 단계 수)}."""
+    x, ys, on, axis = [], [], False, None
     for r in ws.iter_rows(values_only=True):
-        if r and r[0] == HEAD:
+        if not r:
+            continue
+        if r[0] == HEAD:
             on = True
-        elif on and r and isinstance(r[0], (int, float)) and len(r) > 2 and isinstance(r[2], (int, float)):
+        elif not on and axis is None and len(r) > 3 and isinstance(r[1], str) and "\\" in r[1] \
+                and isinstance(r[2], (int, float)):  # 「Etch Time (EtchTime)\s」 줄 하나만(첫 줄) — Etch Level 은 번호뿐
+            name, unit = r[1].split("\\", 1)
+            vals = [v for v in r[2:] if isinstance(v, (int, float))]
+            axis = {"label": name.split(" (")[0], "unit": unit, "values": vals}
+        elif on and isinstance(r[0], (int, float)) and len(r) > 2 and isinstance(r[2], (int, float)):
+            n = len(axis["values"]) if axis else 1
             x.append(r[0])
-            y.append(r[2])
-    return (np.array(x, float), np.array(y, float)) if len(x) > 2 else None
+            ys.append([v if isinstance(v, (int, float)) else np.nan for v in r[2:2 + n]])
+    if len(x) <= 2:
+        return None
+    y = np.array(ys, float)
+    if axis and y.shape[1] > 1:
+        axis["y"] = y
+        return np.array(x, float), y[:, 0], axis
+    return np.array(x, float), y[:, 0], None
 
 
 def _profile(ws) -> tuple[str, np.ndarray, dict[str, np.ndarray]] | None:
@@ -140,7 +157,7 @@ def _survey(reg: str) -> bool:
 
 
 def _region(sheet: str) -> str:
-    return re.sub(r"\s*Scan(_\d+)?$", "", sheet).strip()
+    return re.sub(r"\s*(Scan|Snap)(_\d+)?$", "", sheet).strip()
 
 
 def read_xps(path: str | Path) -> list[Curve]:
@@ -167,10 +184,18 @@ def read_xps(path: str | Path) -> list[Curve]:
                 p = mine[0]
                 row.update({"피크 BE (eV)": num(p.get("Peak BE")), "FWHM (eV)": num(p.get("FWHM eV")),
                             "원자 %": num(p.get("Atomic %"))})
-            row["최대 Counts/s"] = float(np.nanmax(xy[1]))
+            levels = xy[2]
+            if levels:
+                v, u = levels["values"], f" ({levels['unit']})" if levels["unit"] else ""
+                row.update({"단계 수": len(v), f"처음 {levels['label']}{u}": v[0], f"끝 {levels['label']}{u}": v[-1],
+                            "표면 최대 Counts/s": float(np.nanmax(xy[1])),
+                            "안쪽 최대 Counts/s": float(np.nanmax(levels["y"][:, -1]))})
+            else:
+                row["최대 Counts/s"] = float(np.nanmax(xy[1]))
             out.append(Curve(path, f"{base} · {reg}", xy[0], xy[1], "Binding energy (eV)", "Intensity (counts/s)",
                              {k: v for k, v in row.items() if not (isinstance(v, float) and np.isnan(v))},
-                             {"sheet": ws.title, "peaks": peaks}, invert_x=True))
+                             {"sheet": ws.title, "peaks": peaks, **({"levels": levels} if levels else {})},
+                             invert_x=True))
         if not out:
             raise ValueError(f"XPS 스캔 시트가 없습니다: {path.name}")
         return out

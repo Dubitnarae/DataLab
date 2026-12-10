@@ -172,6 +172,36 @@ def test_xps_depth_profile(tmp_path):
     assert cs[0].summary["산화층 반감 위치"] == pytest.approx(4 * 3.5, abs=1)  # 초 단위(≈20)가 아니라 nm
 
 
+def test_xps_etch_levels(tmp_path):
+    """「…_depth_3D.xlsx」: 시트마다 식각 단계별 스펙트럼 — 곡선 y 는 첫 단계, meta levels 에 전 단계, 그림은 단계 수만큼 선."""
+    import openpyxl
+    from matplotlib.figure import Figure
+
+    from datalab.plot import figures
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "O1s Snap"
+    ws.append(["Axis", "Energy", "Elements=", 20])
+    ws.append([None, "Etch Time (EtchTime)\\s", 0, 5, 10])
+    ws.append([None, "Etch Level (EtchLevel)\\", 0, 1, 2])
+    ws.append(["Binding Energy (E)"])
+    ws.append(["eV", None, "Counts/s", "Counts/s", "Counts/s"])
+    for be in np.linspace(535, 527, 20):
+        g = float(np.exp(-((be - 531) / 1.2) ** 2))
+        ws.append([float(be), None, 4000 * g, 3000 * g, 2000 * g])
+    p = tmp_path / "LLZO_depth_3D.xlsx"
+    wb.save(p)
+    kind, (c,) = load_any(p)
+    assert kind == "XPS" and c.sample_name == "LLZO · O1s" and c.y.max() == pytest.approx(4000, rel=0.05)
+    lv = c.meta["levels"]
+    assert lv["values"] == [0, 5, 10] and lv["y"].shape == (20, 3) and lv["unit"] == "s"
+    assert c.summary["단계 수"] == 3 and c.summary["끝 Etch Time (s)"] == 10
+    ax = figures.draw_xy(Figure(), [(c.sample_name, c.x, c.y, {"levels": lv})], c.xlabel, c.ylabel, invert_x=True)[0]
+    assert len(ax.lines) == 3 and ax.get_legend_handles_labels()[1] == ["LLZO · O1s — Etch Time 0 s",
+                                                                      "LLZO · O1s — Etch Time 10 s"]
+
+
 def test_xps_titles_two_blocks(tmp_path):
     """옛 .xls 모양: 피크 표가 Titles 에 survey·narrow 두 덩어리, 전체 스캔 시트는 「XPS Survey」."""
     import openpyxl

@@ -952,7 +952,11 @@ class MainWindow(QMainWindow):
                       it.get("style", {})) for it, c in zip(sel, cs)]
             panels = figures.draw_bars(fig, items, cats, cs[0].ylabel if cs else "Content")
         else:
-            items = [(it["name"], *self.xy(it)[:2], it.get("style", {})) for it in sel]
+            # XPS 식각 단계별 스펙트럼은 전 단계를 겹쳐 그림
+            # shortcut: 단계 곡선에는 데이터 처리 탭(구간·평활화 등)이 안 걸림, 요청 오면 단계마다 proc_an.apply
+            items = [(it["name"], *self.xy(it)[:2],
+                      {**it.get("style", {}), **({"levels": c.meta["levels"]} if c.meta.get("levels") else {})})
+                     for it, c in zip(sel, cs)]
             first = cs[0] if cs else None
             panels = figures.draw_xy(fig, items, first.xlabel if first else "", first.ylabel if first else "", layout,
                                      logx=bool(first and first.logx), invert_x=bool(first and first.invert_x),
