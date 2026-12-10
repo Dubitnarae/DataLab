@@ -459,3 +459,29 @@ def test_peak_fit_scherrer(qtbot, xrd_file):
     heads = [p.table.horizontalHeaderItem(i).text() for i in range(p.table.columnCount())]
     size = p.table.item(0, heads.index("Scherrer 크기")).text()
     assert size.endswith("nm") and 20 < float(size.split()[0]) < 80, size
+
+
+def test_xrd_csv_columns_auto_and_by_hand(qtbot, tmp_path, monkeypatch):
+    """X'Pert CSV 'Angle, TimePerStep, Intensity' → 강도 열을 이름으로 고름, 메뉴로 열을 직접 바꿔 다시 읽기."""
+    from PySide6.QtWidgets import QComboBox, QDialog
+    from datalab.gui.main_window import MainWindow
+
+    x = np.arange(20, 80, 0.02)
+    y = 200 + 3000 * np.exp(-((x - 65.0) / 0.15) ** 2)
+    p = tmp_path / "x1-241227.csv"
+    p.write_text("[Measurement conditions]\nK-Alpha1 wavelength,1.5405980\n[Scan points]\n"
+                 "Angle, TimePerStep, Intensity\n" + "\n".join(f"{a:.3f}, 75.990, {b:.1f}" for a, b in zip(x, y)))
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.open_paths([str(p)])
+    it = w.items[0]
+    assert it["data"].counts.max() > 3000  # TimePerStep(75.99)이 아님
+
+    def pick_time_per_step(dlg):
+        dlg.findChildren(QComboBox)[1].setCurrentIndex(1)
+        return 1
+
+    monkeypatch.setattr(QDialog, "exec", pick_time_per_step)
+    w.list.selectAll()
+    w.xrd_columns_dialog()
+    assert np.all(w.items[0]["data"].counts == 75.99) and w.items[0]["data"].meta["xy_columns"] == [0, 1]

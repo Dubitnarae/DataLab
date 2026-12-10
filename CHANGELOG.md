@@ -1,5 +1,10 @@
 # 변경 기록
 
+## v0.14.1 — 2026-12-10 (XRD CSV 강도 열 바로잡음·열 직접 고르기)
+
+- XRD: X'Pert CSV 중 「Angle, TimePerStep, Intensity」 3열 형식에서 강도 대신 TimePerStep(측정 시간, 일정한 값)을 읽어 그래프가 평평하게 그려지던 문제 — xrdcheck v0.9.3 으로 올려 열 이름으로 Angle·Intensity 를 고름. 실측 CSV 1,054개 중 797개가 이 형식, .xrdml 이 있는 1,014개 모두 값 일치 확인. 밤 자동 판정은 .xrdml 만 읽어 DB·AI 오피스 결과는 영향 없음
+- 파일 메뉴 「XRD 열 고르기(2θ·강도) — 선택 시료 다시 읽기」(Ctrl+Shift+X): XRD 목록에서 고른 .csv·.xy·.txt 시료의 가로축·세로축 열을 직접 정해 다시 읽고 다시 해석
+
 ## v0.14.0 — 2026-12-09 (그래프 탭 PSA·LCR, 피크 피팅 Scherrer)
 
 - 그래프 탭 종류 「PSA」: 파일 메뉴 「PSA 측정 불러오기(PSA 뷰어 목록)」(Ctrl+Shift+P)에서 PSA 뷰어 기록을 골라 입도 분포를 겹쳐 그림. 세로축 빈도(%)·누적(%), 가로축 로그, 결과 표 D10·D50·D90·D[4,3]·D[3,2]·Span. .mea 는 다시 해석하지 않고 PSA 뷰어 library.json 을 읽음(DB 에는 넣지 않음 — PSA 뷰어 목록이 DB)

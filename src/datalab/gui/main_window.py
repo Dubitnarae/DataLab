@@ -10,7 +10,8 @@ import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QImage, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QComboBox, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QProgressDialog, QPushButton,
                                QScrollArea, QSplitter, QTableWidget, QTabWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
@@ -694,6 +695,8 @@ class MainWindow(QMainWindow):
                               ("체크한 시료 DB에 저장", "Ctrl+D", self.save_to_db),
                               ("DB 목록·태깅...", "Ctrl+L", self.db_dialog),
                               ("PSA 측정 불러오기(PSA 뷰어 목록)...", "Ctrl+Shift+P", self.psa_dialog),
+                              ("XRD 열 고르기(2θ·강도) — 선택 시료 다시 읽기...", "Ctrl+Shift+X",
+                               self.xrd_columns_dialog),
                               ("선택 시료 지우기", QKeySequence.StandardKey.Delete, self.remove_selected)):
             a = QAction(text, self)
             a.setShortcut(key)
@@ -920,6 +923,48 @@ class MainWindow(QMainWindow):
         dlg = PsaPick(self)
         if dlg.exec() and dlg.checked():
             self.add_psa(*map(psa_io.from_record, dlg.checked()))
+
+    def xrd_columns_dialog(self):
+        """선택한 XRD 시료(글자 파일 .csv·.xy 등)를 2θ·강도 열을 직접 골라 다시 읽고 다시 해석한다."""
+        from xrdcheck.io import load_pattern
+
+        sel = [self.items[i.data(Qt.ItemDataRole.UserRole)] for i in self.list.selectedItems()]
+        sel = [it for it in sel if it["kind"] == "XRD" and not it.get("derived") and it["data"].meta.get("column_names")]
+        if not sel:
+            QMessageBox.information(self, "XRD 열 고르기", "XRD 목록에서 .csv·.xy·.txt 시료를 선택하세요.\n"
+                                    "(.xrdml·.rasx 는 열이 정해져 있어 고를 수 없습니다)")
+            return
+        names = sel[0]["data"].meta["column_names"]
+        dlg = QDialog(self)
+        dlg.setWindowTitle("XRD 열 고르기")
+        form = QFormLayout(dlg)
+        form.addRow(QLabel(f"{sel[0]['name']}" + (f" 외 {len(sel) - 1}개" if len(sel) > 1 else "")))
+        boxes = []
+        for label, cur in zip(("2θ (가로축) 열", "강도 (세로축) 열"), sel[0]["data"].meta["xy_columns"]):
+            box = QComboBox()
+            box.addItems([f"{i + 1}. {n}" for i, n in enumerate(names)])
+            box.setCurrentIndex(cur)
+            form.addRow(label, box)
+            boxes.append(box)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        form.addRow(bb)
+        if not dlg.exec():
+            return
+        cols = (boxes[0].currentIndex(), boxes[1].currentIndex())
+        errors = []
+        for it in sel:
+            try:
+                d = load_pattern(it["data"].source_path, columns=cols)
+                it["xrd_result"] = xrd_an.analyze(d)
+                it["data"] = d
+            except Exception as e:  # 열 수가 다른 파일·해석 실패 — 그 시료는 그대로 둠
+                errors.append(f"{it['name']}: {e}")
+        self.status.setText(f"XRD 열 {cols[0] + 1}·{cols[1] + 1}번으로 {len(sel) - len(errors)}개 다시 읽음")
+        if errors:
+            QMessageBox.warning(self, "다시 읽지 못한 시료", "\n".join(errors[:20]))
+        self.redraw()
 
     def raw_xy(self, it: dict):
         """시료 원본 (x, y, y 오차). XRD 오차는 계수 통계 √counts."""
