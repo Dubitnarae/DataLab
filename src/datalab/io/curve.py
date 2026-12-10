@@ -61,6 +61,8 @@ def load_curves(path: str | Path) -> tuple[str, list[Curve]] | None:
         return None
     if suf == ".vgd":
         return "XPS", xps.read_vgd(path)
+    if suf == ".vgp":
+        return "XPS", xps.read_vgp(path)
     if suf == ".xls":  # 옛 엑셀은 Avantage XPS 만
         return ("XPS", xps.read_xps(path)) if xps.is_xps(path) else None
     if suf == ".csv":

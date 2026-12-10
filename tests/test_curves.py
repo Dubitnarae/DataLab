@@ -411,3 +411,43 @@ def test_xps_vgd(tmp_path, monkeypatch):
     assert c.x[0] == pytest.approx(545.2) and c.x[-1] == pytest.approx(544.8)
     assert c.y[2] == pytest.approx(40 / (0.05 * 20), rel=1e-6)
     assert c.summary["스캔 횟수"] == 20 and c.summary["패스 에너지 (eV)"] == 50.0
+
+
+def test_xps_vgp_peaks(monkeypatch):
+    """처리 문서 .vgp 「Fitted Peaks/Contents」: [길이][UTF-16 이름] 뒤 면적·운동 에너지·높이·FWHM·L/G. 원소별 면적 비."""
+    import io
+
+    import olefile
+
+    from datalab.io import xps as xps_io
+
+    def rec(name, area, ke, h, fw):
+        b = (name + "\0").encode("utf-16-le")
+        return b"\x01\x80junk" + struct.pack("<I", len(b)) + b + struct.pack("<5d", area, ke, h, fw, 0.3) + bytes(40)
+
+    data = b"CFittedPeakItem" + rec("O1s Scan A", 300.0, 956.48, 100.0, 1.4) + rec("O1s Scan B", 100.0, 954.8, 50.0, 2.4) \
+        + rec("C1s Scan A", 50.0, 1201.88, 30.0, 1.1)
+
+    class Fake:
+        def __init__(self, _):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def exists(self, s):
+            return s == "Fitted Peaks/Contents"
+
+        def openstream(self, s):
+            return io.BytesIO(data)
+
+    monkeypatch.setattr(olefile, "OleFileIO", Fake)
+    pk = xps_io.vgp_peaks("x.vgp")
+    assert [p["name"] for p in pk] == ["O1s Scan A", "O1s Scan B", "C1s Scan A"]
+    assert pk[0]["BE"] == pytest.approx(530.2) and pk[0]["FWHM"] == 1.4
+    row = xps_io._fit_rows(pk, "O1s")
+    assert row["O1s A 면적 비 (%)"] == 75.0 and row["O1s B BE (eV)"] == pytest.approx(531.88)
+    assert not any(k.startswith("C1s") for k in row)

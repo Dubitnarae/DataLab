@@ -11,6 +11,9 @@ Avantage 원본 .VGD(OLE 복합 파일, 「….DATA」 폴더 안 스캔 하나)
 VGSpaceAxes = 축 하나 [26: 점 수 u32, 30: 시작 운동 에너지 f64, 38: 간격 f64]. 결합 에너지 = hν − 운동 에너지.
 속성 스트림(이름 끝 「Q5nw4m3lIjudbfwyAayojlptCa」)의 305 = 머무는 시간(s), 306 = 스캔 횟수, 404 = 패스 에너지(eV).
 Counts/s = 계수 / (머무는 시간 × 스캔 횟수) — Avantage 엑셀 내보내기 값과 같음.
+피팅 결과는 VGD 가 아니라 「….DATA」 옆 처리 문서 「….vgp」(OLE)의 「Fitted Peaks/Contents」: 피크마다
+[u32 바이트 길이][UTF-16 이름\0] 뒤에 f64 면적·위치(운동 에너지)·높이·FWHM·L/G 혼합. 「Data Spaces/Contents」 에 쓴 VGD 목록.
+FWHM 은 피팅 매개변수라 Avantage 표 값(그림에서 다시 잰 값)과 1~2 % 다를 수 있음. Auger·수동 피크(「Peaks」)는 읽지 않음.
 같은 폴더의 .xml(차트 모양 정보뿐)은 읽지 않는다.
 """
 
@@ -165,8 +168,66 @@ def _vgd_props(f) -> dict[int, float]:
     return out
 
 
-def read_vgd(path: str | Path) -> list[Curve]:
-    """Avantage 원본 스캔 하나. 「O1s Scan_0.VGD」처럼 꼬리 번호가 붙은 사본(보정·피팅본)은 이름 끝에 #번호."""
+def vgp_peaks(path: str | Path) -> list[dict]:
+    """처리 문서 .vgp 의 피팅 피크들(없으면 빈 목록)."""
+    import math
+
+    import olefile
+
+    with olefile.OleFileIO(str(path)) as f:
+        if not f.exists("Fitted Peaks/Contents"):
+            return []
+        d = f.openstream("Fitted Peaks/Contents").read()
+    out = []
+    for m in re.finditer(rb"(?s)(.{4})((?:[\x20-\x7e]\x00){2,60})\x00\x00", d):
+        if struct.unpack("<I", m.group(1))[0] != len(m.group(2)) + 2 or m.end() + 40 > len(d):
+            continue
+        area, ke, h, fw, lg = struct.unpack_from("<5d", d, m.end())
+        # 이름처럼 보이는 다른 글자와 가리려고 값이 말이 되는지 확인
+        if all(map(math.isfinite, (area, ke, h, fw, lg))) and 0 < ke < 2000 and 0 < fw < 30 and 0 <= lg <= 1 and h >= 0:
+            out.append({"name": m.group(2).decode("utf-16-le"), "BE": AL_KA - ke, "height": h, "FWHM": fw,
+                        "area": area, "LG": lg})
+    return out
+
+
+def vgp_scans(path: str | Path) -> list[Path]:
+    """.vgp 가 쓴 VGD 중 지금 있는 파일들."""
+    import olefile
+
+    path = Path(path)
+    with olefile.OleFileIO(str(path)) as f:
+        txt = f.openstream("Data Spaces/Contents").read().decode("utf-16-le", "ignore") \
+            if f.exists("Data Spaces/Contents") else ""
+    rel = dict.fromkeys(re.findall(r"\.\\[^\x00]*?\.VGD", txt, flags=re.I))
+    return [p for p in (path.parent / r[2:].replace("\\", "/") for r in rel) if p.is_file()]
+
+
+def _fit_rows(peaks: list[dict], reg: str) -> dict:
+    """한 원소 스캔에 맞는 피팅 피크(이름이 그 원소로 시작: O1s → O1s Scan A)를 결과 표 열로."""
+    mine = sorted((p for p in peaks if p["name"].lower().startswith(reg.lower())), key=lambda p: p["name"])
+    tot = sum(p["area"] for p in mine) or 1.0
+    row = {}
+    for p in mine:
+        n = re.sub(r"\s*Scan\b", "", p["name"])
+        row.update({f"{n} BE (eV)": round(p["BE"], 2), f"{n} FWHM (eV)": round(p["FWHM"], 2),
+                    f"{n} 높이 (counts/s)": round(p["height"], 1), f"{n} 면적": round(p["area"], 1),
+                    f"{n} 면적 비 (%)": round(100 * p["area"] / tot, 1)})
+    return row
+
+
+def read_vgp(path: str | Path) -> list[Curve]:
+    """처리 문서를 열면 그 시료의 스캔 VGD 전부(피팅 결과 포함)."""
+    path = Path(path)
+    scans = vgp_scans(path)
+    if not scans:
+        raise ValueError(f"이 처리 문서가 쓴 VGD 파일이 옆 「….DATA」 폴더에 없습니다: {path.name}")
+    peaks = vgp_peaks(path)
+    return [c for s in scans for c in read_vgd(s, peaks)]
+
+
+def read_vgd(path: str | Path, peaks: list[dict] | None = None) -> list[Curve]:
+    """Avantage 원본 스캔 하나. 「O1s Scan_0.VGD」처럼 꼬리 번호가 붙은 사본(보정·피팅본)은 이름 끝에 #번호.
+    peaks: 피팅 피크(None 이면 「X.DATA」 옆 「X.vgp」 에서 찾음)."""
     import olefile
 
     path = Path(path)
@@ -199,6 +260,14 @@ def read_vgd(path: str | Path) -> list[Curve]:
         row.update({"스캔 횟수": int(scans), "머무는 시간 (s)": round(float(dwell), 4)})
     if pr.get(404):
         row["패스 에너지 (eV)"] = round(float(pr[404]), 1)
+    if peaks is None:
+        vgp = path.parent.with_suffix(".vgp") if path.parent.suffix.upper() == ".DATA" else None
+        try:
+            peaks = vgp_peaks(vgp) if vgp and vgp.is_file() else []
+        except OSError:  # 깨진·잠긴 처리 문서 — 스펙트럼만
+            peaks = []
+    if not _survey(reg):
+        row.update(_fit_rows(peaks, reg))
     return [Curve(path, f"{base} · {reg}" + (f" #{tail}" if tail else ""), x, y, "Binding energy (eV)",
                   f"Intensity ({u.lower()})", row, {"hv": AL_KA}, invert_x=True)]
 
