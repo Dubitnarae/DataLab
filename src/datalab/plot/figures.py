@@ -66,7 +66,7 @@ MARKERS = {"없음": "", "○": "o", "□": "s", "△": "^", "◇": "D", "×": "
 STACK = "세로 쌓기(시료마다 한 칸)"
 LAYOUTS = {"한 그래프": (1, 1), "세로 2패널": (2, 1), "가로 2패널": (1, 2), "4패널(2×2)": (2, 2), "9패널(3×3)": (3, 3),
            STACK: None}
-_NOT_PLOT = ("panel", "right", "err", "levels")  # 시료 style 중 선 모양이 아닌 값(배치·오차 막대)
+_NOT_PLOT = ("panel", "right", "err", "levels", "fit")  # 시료 style 중 선 모양이 아닌 값(배치·오차 막대)
 
 
 def _panels(fig: Figure, items: list, layout: str) -> tuple[list, list]:
@@ -313,6 +313,8 @@ def draw_xy(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]], 
             _levels(ax, name, x, kw["levels"])
         else:
             _plot(ax, name, x, y, kw, k)
+        if kw.get("fit"):
+            _fit(ax, kw["fit"])
     for p in panels:
         for a in _siblings(p):
             if logx:
@@ -335,6 +337,23 @@ def _levels(ax, name, x, lv: dict) -> None:
     for j in range(n):
         lab = f"{name} — {lv['label']} {v[j]:.4g} {lv['unit']}".rstrip() if j in (0, n - 1) else "_nolegend_"
         ax.plot(x, y[:, j], color=cmap(j / max(n - 1, 1)), lw=0.8, label=lab)
+
+
+def _fit(ax, fit: dict) -> None:
+    """XPS 피팅: 배경(회색)·성분(옅은 색 채움 + 선)·envelope(검정). 범례는 성분 이름과 envelope·배경 한 번씩."""
+    import matplotlib
+
+    cmap = matplotlib.colormaps["tab10"]
+    seen = set()
+    for r in fit["regions"]:
+        x, b = r["x"], r["bg"]
+        ax.plot(x, b, color="0.55", lw=0.9, label="_nolegend_" if "bg" in seen else "Background")
+        for j, (n, c) in enumerate(r["comps"]):
+            col = cmap((j + 1) % 10)
+            ax.fill_between(x, b, c, color=col, alpha=0.18, lw=0)
+            ax.plot(x, c, color=col, lw=0.9, label=n)
+        ax.plot(x, r["env"], color="k", lw=1.0, label="_nolegend_" if "env" in seen else "Envelope")
+        seen |= {"bg", "env"}
 
 
 def draw_bars(fig: Figure, items: list[tuple[str, np.ndarray, dict]], cats: list[str], ylabel: str,

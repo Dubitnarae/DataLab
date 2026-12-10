@@ -14,11 +14,17 @@ Counts/s = 계수 / (머무는 시간 × 스캔 횟수) — Avantage 엑셀 내�
 피팅 결과는 VGD 가 아니라 「….DATA」 옆 처리 문서 「….vgp」(OLE)의 「Fitted Peaks/Contents」: 피크마다
 [u32 바이트 길이][UTF-16 이름\0] 뒤에 f64 면적·위치(운동 에너지)·높이·FWHM·L/G 혼합. 「Data Spaces/Contents」 에 쓴 VGD 목록.
 FWHM 은 피팅 매개변수라 Avantage 표 값(그림에서 다시 잰 값)과 1~2 % 다를 수 있음. Auger·수동 피크(「Peaks」)는 읽지 않음.
+「Backgrounds/Contents」: 「CBackgroundItem」 뒤 36바이트 레코드[f64 운동 에너지 둘·u32 종류·u32·f64 그 스캔의 에너지 간격·u32]가 「01 80」 으로 이어짐.
+그래프용 피팅 곡선: 성분 = GL 합 h·[(1−m)·exp(−4ln2·u²) + m/(1+4u²)], u=(BE−BE0)/FWHM (Avantage 엑셀 성분 열과 0.1 cps 안),
+배경 = 상수 + 기울기 + c·(성분 합의 누적 면적, Shirley 항) 을 (데이터 − 성분 합) 에 최소제곱으로 맞춤.
+Avantage 「Smart」 배경 규칙은 파일에 없어 그대로는 못 만듦 — NAS 141개 스캔에서 Avantage 배경과 피크 높이의 중앙 1.4 %,
+5 % 넘는 건 13개(큰 배경 위 작은 피크: K2p·S2p 등).
 같은 폴더의 .xml(차트 모양 정보뿐)은 읽지 않는다.
 """
 
 from __future__ import annotations
 
+import glob
 import re
 import struct
 from pathlib import Path
@@ -190,6 +196,76 @@ def vgp_peaks(path: str | Path) -> list[dict]:
     return out
 
 
+def vgp_backgrounds(path: str | Path) -> list[tuple[float, float, float]]:
+    """배경 구간들 (높은 BE, 낮은 BE, 그 스캔의 에너지 간격 — Survey 1.0·원소 스캔 0.1 처럼 스캔을 가림)."""
+    import olefile
+
+    with olefile.OleFileIO(str(path)) as f:
+        d = f.openstream("Backgrounds/Contents").read() if f.exists("Backgrounds/Contents") else b""
+    o, out = d.find(b"CBackgroundItem"), []
+    if o < 0:
+        return []
+    o += len(b"CBackgroundItem")
+    while o + 36 <= len(d):
+        k1, k2 = struct.unpack_from("<dd", d, o)
+        if not (0 < k1 < k2 < 2000):
+            break
+        out.append((AL_KA - k1, AL_KA - k2, struct.unpack_from("<d", d, o + 24)[0]))
+        o += 36
+        if d[o:o + 2] != b"\x01\x80":
+            break
+        o += 2
+    return out
+
+
+def vgp_fit(path: str | Path | None) -> dict:
+    """처리 문서의 피팅 피크와 배경 구간. 없거나 깨졌으면 빈 값."""
+    try:
+        if path and Path(path).is_file():
+            return {"peaks": vgp_peaks(path), "bgs": vgp_backgrounds(path)}
+    except (OSError, struct.error):  # 깨진·잠긴 처리 문서 — 스펙트럼만
+        pass
+    return {"peaks": [], "bgs": []}
+
+
+def gl_sum(x, p: dict) -> np.ndarray:
+    u = (np.asarray(x, float) - p["BE"]) / p["FWHM"]
+    return p["height"] * ((1 - p["LG"]) * np.exp(-4 * np.log(2) * u ** 2) + p["LG"] / (1 + 4 * u ** 2))
+
+
+def fit_background(x: np.ndarray, y: np.ndarray, peaks_sum: np.ndarray) -> np.ndarray:
+    """상수 + 기울기 + c·Shirley 항(성분 합을 낮은 BE 끝부터 누적, x 는 BE 내림차순)을 y − 성분 합에 최소제곱.
+    c 가 음수(높은 BE 쪽이 더 낮아지는 Shirley — 말이 안 됨)면 직선만."""
+    p = peaks_sum
+    s = np.concatenate([np.cumsum(((p[1:] + p[:-1]) / 2)[::-1])[::-1], [0.0]]) * abs(float(x[1] - x[0]))
+    cols = [np.ones_like(x), x - x.mean(), s]
+    a = np.column_stack(cols)
+    coef, *_ = np.linalg.lstsq(a, y - p, rcond=None)
+    if coef[2] < 0:
+        a = a[:, :2]
+        coef, *_ = np.linalg.lstsq(a, y - p, rcond=None)
+    return a @ coef
+
+
+def fit_curves(x: np.ndarray, y: np.ndarray, fit: dict, reg: str) -> dict | None:
+    """그래프에 겹칠 피팅 곡선: 배경 구간마다 x·배경·(성분 이름, 배경+성분)·envelope. 이 스캔에 맞는 게 없으면 None."""
+    mine = [p for p in fit["peaks"] if p["name"].lower().startswith(reg.lower())]
+    out, step = [], abs(float(x[1] - x[0])) if x.size > 1 else 0.0
+    for hi_be, lo_be, bstep in fit["bgs"]:
+        if abs(bstep - step) > 1e-6:  # 다른 스캔(Survey 등)의 배경 구간
+            continue
+        k = np.where((x <= hi_be + 1e-6) & (x >= lo_be - 1e-6))[0]
+        inside = [p for p in mine if lo_be <= p["BE"] <= hi_be]
+        if k.size < 5 or not inside:
+            continue
+        xr, yr = x[k[0]:k[-1] + 1], y[k[0]:k[-1] + 1]
+        shapes = [gl_sum(xr, p) for p in inside]
+        b = fit_background(xr, yr, sum(shapes))
+        comps = [(re.sub(r"\s*Scan\b", "", p["name"]), b + s) for p, s in zip(inside, shapes)]
+        out.append({"x": xr, "bg": b, "comps": comps, "env": b + sum(shapes)})
+    return {"regions": out} if out else None
+
+
 def vgp_scans(path: str | Path) -> list[Path]:
     """.vgp 가 쓴 VGD 중 지금 있는 파일들."""
     import olefile
@@ -221,13 +297,14 @@ def read_vgp(path: str | Path) -> list[Curve]:
     scans = vgp_scans(path)
     if not scans:
         raise ValueError(f"이 처리 문서가 쓴 VGD 파일이 옆 「….DATA」 폴더에 없습니다: {path.name}")
-    peaks = vgp_peaks(path)
-    return [c for s in scans for c in read_vgd(s, peaks)]
+    fit = vgp_fit(path)
+    return [c for s in scans for c in read_vgd(s, fit)]
 
 
-def read_vgd(path: str | Path, peaks: list[dict] | None = None) -> list[Curve]:
+def read_vgd(path: str | Path, fit: dict | None = None) -> list[Curve]:
     """Avantage 원본 스캔 하나. 「O1s Scan_0.VGD」처럼 꼬리 번호가 붙은 사본(보정·피팅본)은 이름 끝에 #번호.
-    peaks: 피팅 피크(None 이면 「X.DATA」 옆 「X.vgp」 에서 찾음)."""
+    fit: vgp_fit 결과(None 이면 「X.DATA」 옆 「X.vgp」 에서 찾음). 피팅은 전하 보정본(꼬리 번호) 기준이라
+    보정본이 따로 있는 원본에는 표만 붙이고 곡선은 겹치지 않음."""
     import olefile
 
     path = Path(path)
@@ -260,16 +337,17 @@ def read_vgd(path: str | Path, peaks: list[dict] | None = None) -> list[Curve]:
         row.update({"스캔 횟수": int(scans), "머무는 시간 (s)": round(float(dwell), 4)})
     if pr.get(404):
         row["패스 에너지 (eV)"] = round(float(pr[404]), 1)
-    if peaks is None:
-        vgp = path.parent.with_suffix(".vgp") if path.parent.suffix.upper() == ".DATA" else None
-        try:
-            peaks = vgp_peaks(vgp) if vgp and vgp.is_file() else []
-        except OSError:  # 깨진·잠긴 처리 문서 — 스펙트럼만
-            peaks = []
+    if fit is None:
+        fit = vgp_fit(path.parent.with_suffix(".vgp") if path.parent.suffix.upper() == ".DATA" else None)
+    meta = {"hv": AL_KA}
     if not _survey(reg):
-        row.update(_fit_rows(peaks, reg))
+        row.update(_fit_rows(fit["peaks"], reg))
+        if tail or not any(path.parent.glob(f"{glob.escape(m.group(1))}_*.VGD")):
+            fc = fit_curves(x, y, fit, reg)
+            if fc:
+                meta["fit"] = fc
     return [Curve(path, f"{base} · {reg}" + (f" #{tail}" if tail else ""), x, y, "Binding energy (eV)",
-                  f"Intensity ({u.lower()})", row, {"hv": AL_KA}, invert_x=True)]
+                  f"Intensity ({u.lower()})", row, meta, invert_x=True)]
 
 
 def peak_table(wb) -> list[dict]:

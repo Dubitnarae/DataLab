@@ -451,3 +451,54 @@ def test_xps_vgp_peaks(monkeypatch):
     row = xps_io._fit_rows(pk, "O1s")
     assert row["O1s A 면적 비 (%)"] == 75.0 and row["O1s B BE (eV)"] == pytest.approx(531.88)
     assert not any(k.startswith("C1s") for k in row)
+
+
+def test_xps_fit_curves(monkeypatch):
+    """.vgp 배경 구간(「CBackgroundItem」 36바이트 레코드) 읽기 + 성분(GL 합)·배경·envelope 계산."""
+    import io
+
+    import olefile
+    from matplotlib.figure import Figure
+
+    from datalab.io import xps as xps_io
+    from datalab.plot import figures
+
+    def bgrec(be_hi, be_lo, step):
+        return struct.pack("<ddIIdI", 1486.68 - be_hi, 1486.68 - be_lo, 1, 2, step, 3)
+
+    data = b"\x01\x00\x00\x00CBackgroundItem" + bgrec(1100, 1000, 1.0) + b"\x01\x80" + bgrec(536.5, 526.8, 0.1) + bytes(4)
+
+    class Fake:
+        def __init__(self, _):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def exists(self, s):
+            return s == "Backgrounds/Contents"
+
+        def openstream(self, s):
+            return io.BytesIO(data)
+
+    monkeypatch.setattr(olefile, "OleFileIO", Fake)
+    bgs = xps_io.vgp_backgrounds("x.vgp")
+    assert [(round(a, 2), round(b, 2), s) for a, b, s in bgs] == [(1100, 1000, 1.0), (536.5, 526.8, 0.1)]
+
+    x = np.round(np.arange(545.0, 524.95, -0.1), 2)
+    peaks = [{"name": "O1s Scan A", "BE": 530.2, "height": 1000.0, "FWHM": 1.4, "LG": 0.3, "area": 1},
+             {"name": "O1s Scan B", "BE": 531.9, "height": 800.0, "FWHM": 2.4, "LG": 0.3, "area": 1},
+             {"name": "C1s Scan A", "BE": 284.8, "height": 500.0, "FWHM": 1.2, "LG": 0.3, "area": 1}]
+    y = 5000 + 10 * (x - 535) + sum(xps_io.gl_sum(x, p) for p in peaks[:2])
+    f = xps_io.fit_curves(x, y, {"peaks": peaks, "bgs": bgs}, "O1s")
+    (r,) = f["regions"]  # Survey 간격(1.0) 배경 구간은 안 씀, C1s 피크는 안 붙음
+    assert r["x"][0] == pytest.approx(536.5) and r["x"][-1] == pytest.approx(526.8)
+    assert [n for n, _ in r["comps"]] == ["O1s A", "O1s B"]
+    k = (x <= 536.5 + 1e-9) & (x >= 526.8 - 1e-9)
+    assert np.max(np.abs(r["env"] - y[k])) < 1.0  # 직선 배경 + 피크 = 데이터
+    assert xps_io.fit_curves(x, y, {"peaks": peaks, "bgs": bgs}, "Ag3d") is None
+    ax = figures.draw_xy(Figure(), [("O1s", x, y, {"fit": f})], "BE", "I", invert_x=True)[0]
+    assert ax.get_legend_handles_labels()[1] == ["O1s", "Background", "O1s A", "O1s B", "Envelope"]

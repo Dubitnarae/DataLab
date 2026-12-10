@@ -971,7 +971,11 @@ class MainWindow(QMainWindow):
         return rows, panels
 
     def _levels(self, it: dict, c) -> dict:
-        """XPS 식각 단계별 스펙트럼: 전 단계를 겹쳐 그리게 {"levels": …}, 단계마다 데이터 처리 탭 설정을 같이 적용."""
+        """XPS 식각 단계별 스펙트럼: 전 단계를 겹쳐 그리게 {"levels": …}, 단계마다 데이터 처리 탭 설정을 같이 적용.
+        XPS 피팅이 있으면 {"fit": …}(배경·성분·envelope 를 겹쳐 그림)."""
+        if c.meta.get("fit"):
+            # shortcut: 피팅 곡선은 원본 x 그대로(데이터 처리 탭 안 걸림), 기준 빼기와 같이 쓰면 어긋남 — 요청 오면 처리 적용
+            return {"fit": c.meta["fit"]}
         lv = c.meta.get("levels")
         if not lv:
             return {}
