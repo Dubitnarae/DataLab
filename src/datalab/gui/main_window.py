@@ -21,6 +21,7 @@ from datalab.analysis import process as proc_an
 from datalab.analysis import sta as sta_an
 from datalab.analysis import vsm as vsm_an
 from datalab.analysis import xrd as xrd_an
+from datalab.io import curve as curve_io
 from datalab.io import lcr as lcr_io
 from datalab.io import load_any
 from datalab.io import psa as psa_io
@@ -29,8 +30,9 @@ from datalab.gui.update_worker import UpdateCheckWorker, UpdateDownloadWorker
 from datalab.plot import figures
 
 APP_TITLE = "DataLab"
-IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp"}  # SEM 탭에서 엶
-OPEN_FILTER = ("데이터·SEM 사진 (*.csv *.txt *.dat *.xy *.xrdml *.rasx *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".dm3"}  # SEM 탭에서 엶(.dm3 은 그래프 탭 TEM 에도)
+NO_DB = {"PSA", *curve_io.KINDS}  # DB 에 저장하지 않는 종류(파일 하나에 측정이 여럿 — io/curve.py)
+OPEN_FILTER = ("데이터·SEM·TEM 사진 (*.csv *.txt *.dat *.xy *.xrdml *.rasx *.xlsx *.dm3 *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
                ";;모든 파일 (*)")
 TEMPLATE_DIR = Path.home() / "Documents" / "DataLab_Data" / "templates"  # CLAUDE.md: 사용자 데이터는 문서\DataLab_Data
 SAVE_FILTER = "PNG 600 dpi (*.png);;SVG 벡터 (*.svg);;PDF 벡터 (*.pdf);;EPS 벡터 (*.eps);;TIFF 600 dpi (*.tif)"
@@ -56,7 +58,9 @@ class MainWindow(QMainWindow):
 
         # 왼쪽: 종류 + 시료 목록(체크한 것만 겹쳐 그림)
         self.mode = QComboBox()
-        self.mode.addItems(["VSM", "XRD", "STA", "PSA", "LCR"])
+        self.mode.addItems(["VSM", "XRD", "STA", "PSA", "LCR", *curve_io.KINDS])
+        for i, tip in enumerate(curve_io.KINDS.values(), 5):
+            self.mode.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
         self.mode.currentTextChanged.connect(self._reset_axes)  # VSM·XRD 축 범위가 전혀 달라 종류를 바꾸면 비운다
         self.mode.currentTextChanged.connect(self._fill_list)
         self.list = QListWidget()
@@ -205,7 +209,7 @@ class MainWindow(QMainWindow):
         self._opt_form = form
         self._mode_rows = {"VSM": range(start, vsm_end), "XRD": range(vsm_end, xrd_end),
                            "STA": range(xrd_end, sta_end), "PSA": range(sta_end, psa_end),
-                           "LCR": range(psa_end, form.rowCount())}
+                           "LCR": range(psa_end, form.rowCount()), **{k: range(0) for k in curve_io.KINDS}}
         self.mode.currentTextChanged.connect(self._show_mode_rows)
         self._show_mode_rows(self.mode.currentText())
         edit = QFormLayout()
@@ -474,7 +478,7 @@ class MainWindow(QMainWindow):
             raise ValueError("DataLab 그래프 템플릿 파일이 아닙니다.")
         self._hold = True
         try:
-            if t.get("mode") in ("VSM", "XRD", "STA", "PSA", "LCR"):
+            if t.get("mode") in ("VSM", "XRD", "STA", "PSA", "LCR", *curve_io.KINDS):
                 self.mode.setCurrentText(t["mode"])  # 축 값을 비우므로 먼저
             for box, key, opts in ((self.style, "style", figures.STYLES), (self.font, "font", figures.FONTS),
                                    (self.layout_box, "layout", figures.LAYOUTS),
@@ -725,7 +729,7 @@ class MainWindow(QMainWindow):
         for p in map(Path, paths):
             files += sorted(f for f in p.iterdir() if f.is_file()) if p.is_dir() else [p]
         images = [f for f in files if f.suffix.lower() in IMAGE_EXT]
-        files = [f for f in files if f not in images]
+        files = [f for f in files if f not in images or f.suffix.lower() == ".dm3"]  # dm3: SEM 탭(입자) + 그래프 탭(FFT)
         if images:
             self.sem_tab.add_paths(images)
             if not files:
@@ -737,6 +741,9 @@ class MainWindow(QMainWindow):
                 kind, data = load_any(f)
             except Exception as e:
                 errors.append(str(e))
+                continue
+            if isinstance(data, list):  # 곡선 여럿(io/curve.py): AES 원소별·인장 시편별·XPS 스캔별
+                self.items += [{"kind": kind, "name": c.sample_name, "data": c} for c in data]
                 continue
             item = {"kind": kind, "name": (names or {}).get(str(f)) or getattr(data, "sample_id", None)
                     or data.sample_name, "data": data, "saved": str(f) in (names or {})}  # DB 에서 연 사본은 저장된 것
@@ -767,9 +774,9 @@ class MainWindow(QMainWindow):
             return self.sem_tab.save_db(), 0
         # PSA 는 뺌: PSA 뷰어 library.json 이 PSA 의 DB 이고, .mea 하나에 기록이 여럿이라 원본 SHA 하나 = 측정 하나에 안 맞음
         sel = items if items is not None else \
-            [it for it in self.checked() if not it.get("derived") and it["kind"] != "PSA"]
+            [it for it in self.checked() if not it.get("derived") and it["kind"] not in NO_DB]
         if not sel:
-            self.status.setText("PSA 는 PSA 뷰어 목록에 이미 저장돼 있습니다" if self.checked()
+            self.status.setText(f"{self.checked()[0]['kind']} 는 DB 에 저장하지 않습니다(원본 파일이 곧 기록)" if self.checked()
                                 else "DB에 저장할 시료를 체크하세요")
             return 0, 0
         store = db.Store(getattr(self, "db_root", db.DATA_DIR))
@@ -821,7 +828,7 @@ class MainWindow(QMainWindow):
     def unsaved(self) -> list[dict]:
         """DB에 저장하지 않은 그래프 탭 시료(PSA·워크시트로 만든 시료는 DB에 안 넣으므로 뺌).
         shortcut: 저장 뒤 이름·피크 구간을 고친 것은 저장한 것으로 봄 — 필요하면 고칠 때 saved 를 지움."""
-        return [it for it in self.items if not it.get("saved") and not it.get("derived") and it["kind"] != "PSA"]
+        return [it for it in self.items if not it.get("saved") and not it.get("derived") and it["kind"] not in NO_DB]
 
     def confirm_close(self) -> bool:
         """저장 안 한 것이 있으면 PSA 뷰어처럼 묻는다(저장/저장 안 함/취소). 닫아도 되면 True."""
@@ -919,6 +926,8 @@ class MainWindow(QMainWindow):
             panels = figures.draw_xy(fig, items, *self.xy_labels(self.mode.currentText()), layout)
             rows = [{**(psa_io.summary(it["data"]) if psa else lcr_io.summary(it["data"])),
                      **({"데이터 처리": proc_an.describe(it["proc"])} if it.get("proc") else {})} for it in sel]
+        elif self.mode.currentText() in curve_io.KINDS:
+            rows, panels = self._draw_curves(fig, sel, layout)
         else:
             items = []
             for it in sel:
@@ -933,6 +942,32 @@ class MainWindow(QMainWindow):
             figures.apply_axes(ax, self.axes_for(i))
         figures.annotate(panels, self.notes)
         return fig, rows
+
+    def _draw_curves(self, fig, sel: list[dict], layout: str) -> tuple[list[dict], list]:
+        """io/curve.py 종류: 곡선 겹쳐 그리기(ICP 는 원소별 막대), 결과 표 = 파일에서 읽은 요약."""
+        cs = [it["data"] for it in sel]
+        if self.mode.currentText() == "ICP":
+            cats = list(dict.fromkeys(e for c in cs for e in (c.bars or [])))
+            items = [(it["name"], np.array([dict(zip(c.bars, c.y)).get(e, np.nan) for e in cats]),
+                      it.get("style", {})) for it, c in zip(sel, cs)]
+            panels = figures.draw_bars(fig, items, cats, cs[0].ylabel if cs else "Content")
+        else:
+            items = [(it["name"], *self.xy(it)[:2], it.get("style", {})) for it in sel]
+            first = cs[0] if cs else None
+            panels = figures.draw_xy(fig, items, first.xlabel if first else "", first.ylabel if first else "", layout,
+                                     logx=bool(first and first.logx), invert_x=bool(first and first.invert_x),
+                                     logy=bool(first and first.logy))
+        rows = [{**it["data"].summary, **({"데이터 처리": proc_an.describe(it["proc"])} if it.get("proc") else {})}
+                for it in sel]
+        if self.mode.currentText() == "인장":  # 같은 시료(1 _ 1~5)의 평균 ± 표준편차를 시편마다 붙임
+            from datalab.io import utm as utm_io
+
+            stats = {r["시료"]: r for r in utm_io.group_stats(cs)}
+            for row, c in zip(rows, cs):
+                g = next((v for k, v in stats.items()
+                          if k.startswith(f"{c.path.stem} · {str(c.meta.get('specimen', '')).split('_')[0].strip()} ")), {})
+                row.update({f"시료 평균 {k}": v for k, v in g.items() if k != "시료"})
+        return rows, panels
 
     def xy_labels(self, kind: str) -> tuple[str, str]:
         """PSA·LCR 축 제목(분석 탭도 씀)."""
@@ -1006,6 +1041,8 @@ class MainWindow(QMainWindow):
             return d.temp, d.dsc if d.dsc is not None else d.mass, None
         if it["kind"] == "PSA":
             return (d.edges, d.cum, None) if self.psa_y.currentText() == "누적 (%)" else (d.centers, d.freq, None)
+        if it["kind"] in curve_io.KINDS:
+            return d.x, d.y, None
         if it["kind"] == "LCR":
             o = np.argsort(d.freq)
             return d.freq[o], d.cols.get(self.lcr_y.currentText(), np.full(d.freq.size, np.nan))[o], None

@@ -152,6 +152,8 @@ class _Tab(QWidget):
     def _labels(self, it):
         if it["kind"] in ("PSA", "LCR"):
             return self.mw.xy_labels(it["kind"])
+        if hasattr(it["data"], "xlabel"):  # io/curve.py 종류
+            return it["data"].xlabel, it["data"].ylabel
         if it["kind"] == "STA":
             return "Temperature (°C)", "DSC (mW/mg)" if it["data"].dsc is not None else "TG (%)"
         return ("H (" + it["data"].h_unit + ")", "M (" + it["data"].m_unit + ")") if it["kind"] == "VSM" \

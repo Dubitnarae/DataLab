@@ -1,0 +1,259 @@
+"""그래프 탭 새 종류(XPS·AES·인장·PFA·ICP·TEM)와 VSM 밤 자동 처리. 실측 파일 대신 같은 형식의 가짜 파일을 만든다."""
+
+import struct
+
+import numpy as np
+import pytest
+
+from datalab.io import load_any
+from datalab.io import aes as aes_io
+from datalab.io import dm3 as dm3_io
+from datalab.io import utm as utm_io
+
+
+# ------------------------------------------------------------------ 가짜 파일
+def xps_xlsx(tmp_path, name="M1 260304A_narrow"):
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    for reg, c in (("Fe2p", 710.6), ("O1s", 531.7)):
+        ws = wb.create_sheet(f"{reg} Scan")
+        for _ in range(6):
+            ws.append([None])
+        ws.append(["Axis", "Energy", "Elements=", 41])
+        ws.append(["Binding Energy (E)", None, None, None, "Backgnd."])
+        ws.append(["eV", None, "Counts / s", None, "Counts / s"])
+        for be in np.linspace(c + 4, c - 4, 41):
+            ws.append([float(be), None, float(1000 + 5000 * np.exp(-((be - c) / 1.2) ** 2)), None, 0])
+    pt = wb.create_sheet("Peak Table")
+    pt.append(["Peak Table : "])
+    pt.append([" ", "Name ", "Start BE", "Peak BE", "End BE", "Height CPS", "FWHM eV", "Area (P) CPS.eV",
+               "Area (N) TPP-2M", "Atomic %"])
+    pt.append([None, "Fe2p3", 718.2, 710.65, 701.7, 14899.3, 3.66, 76708.8, 150.0, 6.18])
+    pt.append([None, "O1s", 538.1, 531.7, 526.0, 68237.8, 3.13, 212031.5, 1230.3, 50.7])
+    p = tmp_path / f"{name}.xlsx"
+    wb.save(p)
+    return p
+
+
+def aes_csv(tmp_path):
+    x = np.arange(-0.2, 5.5, 0.2)
+    o = 30 * np.exp(-np.clip(x, 0, None) / 0.3)  # 표면 산화층
+    ni = 45 - 30 * np.exp(-np.clip(x, 0, None) / 0.5)
+    lines = []
+    for el, y in (("O1.ls1", o), ("Ni1", ni)):
+        lines += ["unknown area", "no area description", el, str(x.size)] + [f"{a:.4f},{b:.4f}" for a, b in zip(x, y)] + [""]
+    lines += ["unknown area", "no area description", ",O1.ls1,Ni1"]  # 끝의 합친 표(읽지 않음)
+    p = tmp_path / "1 Ni 20-1 Concentration.csv"
+    p.write_text("\n".join(lines), encoding="utf-8")
+    return p
+
+
+def utm_csv(tmp_path):
+    rows = ['"시험명","시험모드","시험종류","시험일"', '"a.xtak","싱글모드","인장","2026-09-01"', "",
+            '"이름","직경","표점거리","항복하중","항복강도","인장하중","인장강도","연신율"',
+            '"파라미터","","","0.2 %","0.2 %","","",""', '"단위","mm","mm","N","N/mm2","N","N/mm2","%"',
+            '"1 _ 1","6.0","24.0","34000","1202.5","39000","1379.4","18.2"',
+            '"1 _ 2","6.0","24.0","34500","1220.2","39200","1386.4","19.0"', ""]
+    for sp in ("1 _ 1", "1 _ 2"):
+        rows += [f'"{sp}",', '"시간","하중","스트로크","신율계1"', '"sec","N","mm","mm"']
+        rows += [f'"{t / 10:g}","{t * 300:g}","{t * 0.01:g}","{"-.----" if t > 5 else t * 0.001}"' for t in range(20)]
+        rows.append("")
+    p = tmp_path / "이엠엘-260901-인장.csv"
+    p.write_bytes("\r\n".join(rows).encode("cp949"))
+    return p
+
+
+def pfa_csv(tmp_path, name="SUS321_1"):
+    head = ("Sample ID,Comments,Method Settings,Analysis Date,Rotation Rate (rpm),Sample Weight (grams),"
+            "Av Energy Med mJ/kg,Av Angle Med (deg),Rest Angle (deg)")
+    lines = [head, f"{name},,Flowability,07/08/26,0.3,95.16,27.44,66.05,32.40", "",
+             "Avalanche Number,Used,Avalanche Data Time (sec),Avalanche Time (sec),Avalanche Energy  mJ/kg,Avalanche Angle (deg)",
+             "1,Yes,85.60,7.80,33.23,77.20", "2,No,104.37,18.80,54.74,69.89", "3,Yes,124.47,19.97,45.05,74.80",
+             "29.10,137.90,69.68"]
+    p = tmp_path / f"{name}.csv"
+    p.write_bytes("\r\n".join(lines).encode("utf-16-le"))  # 장비 파일은 BOM 없는 UTF-16
+    return p
+
+
+def icp_xlsx(tmp_path, name="eml-261127(G2026-17189)1", rows=None):
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in rows or [[None, "Cr", "Fe", "si", "Zr"], [None, "ppm", "ppm", "ppm", "ppm"],
+                      ["CuCrZr-E261112", 8423.1, 132.7, 215.0, 1275.9], ["CuCrZr-E261113", 8100.0, 140.0, 200.0, 1200.0],
+                      [None], [None, "wt% 단위환산"], ["Sample", "Cr"], ["CuCrZr-E261112", 0.84]]:
+        ws.append(r)
+    p = tmp_path / f"{name}.xlsx"
+    wb.save(p)
+    return p
+
+
+def _dm3_bytes(tags: dict) -> bytes:
+    """io/dm3 이 읽는 만큼의 최소 dm3 쓰기(값 작은 끝, 태그 머리 큰 끝). 「#」로 시작하는 키는 이름 없는 태그(실제 dm3 의 목록 칸)."""
+    def group(d: dict) -> bytes:
+        out = b"\x00\x00" + struct.pack(">I", len(d))
+        for k, v in d.items():
+            lab = b"" if k.startswith("#") else k.encode("latin1")
+            if isinstance(v, dict):
+                out += b"\x14" + struct.pack(">H", len(lab)) + lab + group(v)
+                continue
+            out += b"\x15" + struct.pack(">H", len(lab)) + lab + b"%%%%"
+            if isinstance(v, np.ndarray):
+                code = {np.dtype("float32"): 6, np.dtype("uint16"): 4}[v.dtype]
+                out += struct.pack(">4I", 3, 20, code, v.size) + v.astype("<" + v.dtype.str[1:]).tobytes()
+            elif isinstance(v, float):
+                out += struct.pack(">2I", 1, 6) + struct.pack("<f", v)
+            else:
+                out += struct.pack(">2I", 1, 5) + struct.pack("<I", v)
+        return out
+
+    return struct.pack(">3I", 3, 0, 1) + group(tags)
+
+
+def dm3_file(tmp_path, img: np.ndarray, scale: float, units: str = "nm", name="600000X0001.dm3"):
+    h, w = img.shape
+    data = {"ImageData": {"Data": img.astype(np.float32).ravel(), "Dimensions": {"#0": w, "#1": h},
+                          "Calibrations": {"Dimension": {"#0": {"Scale": scale, "Units": np.array([ord(c) for c in units], np.uint16)}}}}}
+    # 첫 사진은 미리보기(작음), 둘째가 본 사진 — 실제 dm3 와 같은 순서
+    thumb = {"ImageData": {"Data": np.zeros(4, np.float32), "Dimensions": {"#0": 2, "#1": 2}}}
+    p = tmp_path / name
+    p.write_bytes(_dm3_bytes({"ImageList": {"#0": thumb, "#1": data}, "ImageTags": {"Microscope Info": {"Voltage": 200000.0}}}))
+    return p
+
+
+def amorphous(n=256, scale=0.035, d=0.2, seed=0):
+    """d 간격 넓은 고리(비정질 halo)만 있는 사진: 잡음을 고리 모양 띠 필터로 거름."""
+    rng = np.random.default_rng(seed)
+    f = np.fft.fftshift(np.fft.fft2(rng.normal(size=(n, n))))
+    yy, xx = np.indices((n, n))
+    r = np.hypot(yy - n // 2, xx - n // 2)
+    k = n * scale / d
+    img = np.real(np.fft.ifft2(np.fft.ifftshift(f * np.exp(-((r - k) / (0.15 * k)) ** 2))))
+    return img + 0.3 * rng.normal(size=(n, n)) * img.std()
+
+
+# ------------------------------------------------------------------ 읽기
+def test_xps(tmp_path):
+    kind, cs = load_any(xps_xlsx(tmp_path))
+    assert kind == "XPS" and [c.sample_name for c in cs] == ["M1 260304A · Fe2p", "M1 260304A · O1s"]
+    fe = cs[0]
+    assert fe.invert_x and fe.x[np.argmax(fe.y)] == pytest.approx(710.6, abs=0.3)
+    assert fe.summary["원자 %"] == 6.18 and fe.summary["피크 BE (eV)"] == 710.65
+
+
+def test_aes(tmp_path):
+    kind, cs = load_any(aes_csv(tmp_path))
+    assert kind == "AES" and [c.meta["element"] for c in cs] == ["O1.ls1", "Ni1"]  # 끝의 합친 표는 안 읽음
+    o = cs[0].summary
+    assert o["표면 (처음 3점, at.%)"] > 25 and o["산화층 반감 위치"] == pytest.approx(0.3 * np.log(2), abs=0.1)
+    assert aes_io.element("Cr2.ls1") == "Cr"
+
+
+def test_utm(tmp_path):
+    kind, cs = load_any(utm_csv(tmp_path))
+    assert kind == "인장" and len(cs) == 2 and cs[0].sample_name.endswith("· 1_1")
+    c = cs[0]
+    assert c.summary["인장강도 (MPa)"] == 1379.4 and c.x.size == 20  # 「-.----」 신율계 빈 값이어도 하중·스트로크는 읽음
+    assert c.y[-1] == pytest.approx(19 * 300 / (np.pi * 9))  # 하중 / (π d²/4)
+    assert c.x[-1] == pytest.approx(0.19 / 24 * 100)
+    g = utm_io.group_stats(cs)
+    assert len(g) == 1 and g[0]["인장강도 (MPa)"].startswith("1383 ±")
+
+
+def test_pfa(tmp_path):
+    kind, cs = load_any(pfa_csv(tmp_path))
+    assert kind == "PFA" and cs[0].sample_name == "SUS321_1"
+    assert list(cs[0].y) == [33.23, 45.05]  # Used=No 는 뺌
+    assert cs[0].summary["눈사태 각도 중앙값 (°)"] == 66.05 and cs[0].summary["눈사태 수(사용)"] == 2
+
+
+def test_icp(tmp_path):
+    kind, cs = load_any(icp_xlsx(tmp_path))
+    assert kind == "ICP" and [c.sample_name for c in cs] == ["CuCrZr-E261112", "CuCrZr-E261113"]  # 아래 wt% 표는 안 읽음
+    assert cs[0].bars == ["Cr", "Fe", "Si", "Zr"] and cs[0].summary["Si (ppm)"] == 215.0  # 소문자 si 도
+    broken = icp_xlsx(tmp_path, "깨진", [[None, "Al", "B"], [None, "ppm", "ppm"], ["X", "#REF!", "#REF!"]])
+    with pytest.raises(ValueError, match="값이 든 시료"):
+        load_any(broken)
+
+
+def test_dm3_and_tem_verdict(tmp_path):
+    p = dm3_file(tmp_path, amorphous(), 0.035)
+    d = dm3_io.read_dm3(p)
+    assert d.image.shape == (256, 256) and d.scale == pytest.approx(0.035) and d.units == "nm"
+    assert d.um_per_px == pytest.approx(0.035e-3) and d.meta["가속 전압 (V)"] == 200000
+    kind, cs = load_any(p)
+    s = cs[0].summary
+    assert kind == "TEM" and s["판정"].startswith("비정질") and s["FFT 고리·점 간격 d (nm)"] == pytest.approx(0.2, abs=0.02)
+    n = 256
+    yy, xx = np.indices((n, n))
+    lattice = amorphous(seed=1) + 3 * amorphous(seed=1).std() * np.cos(2 * np.pi * xx * 0.035 / 0.25)  # 0.25 nm 격자 무늬
+    s = load_any(dm3_file(tmp_path, lattice, 0.035, name="c.dm3"))[1][0].summary
+    assert s["판정"].startswith("결정") and s["FFT 고리·점 간격 d (nm)"] == pytest.approx(0.25, abs=0.01)
+    s = load_any(dm3_file(tmp_path, amorphous(), 0.5, name="low.dm3"))[1][0].summary
+    assert s["판정"].startswith("저배율")
+
+
+def test_sem_reads_dm3_scale(tmp_path):
+    from datalab.analysis import sem
+
+    img = np.full((200, 200), 200.0)  # 명시야: 밝은 바탕에 어두운 입자 → 뒤집어 입자를 밝게
+    yy, xx = np.indices(img.shape)
+    img[np.hypot(yy - 100, xx - 100) < 30] = 40
+    p = dm3_file(tmp_path, img, 2.0, "nm", "20000X0001.dm3")
+    g = sem.load_gray(p)
+    assert g[100, 100] > g[5, 5]
+    r = sem.analyze(p)
+    assert r["scale"]["um_per_px"] == pytest.approx(0.002) and r["scale"]["text"] == "dm3 보정값"
+
+
+# ------------------------------------------------------------------ 화면
+def test_gui_curves(qtbot, tmp_path):
+    from datalab.gui.main_window import MainWindow
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.db_root = tmp_path / "db"
+    w.open_paths([str(xps_xlsx(tmp_path))])
+    assert w.mode.currentText() == "XPS" and len(w.checked()) == 2
+    assert w.fig.axes[0].xaxis_inverted()
+    w.open_paths([str(utm_csv(tmp_path))])
+    assert w.mode.currentText() == "인장"
+    keys = [w.table.verticalHeaderItem(i).text() for i in range(w.table.rowCount())]
+    assert "인장강도 (MPa)" in keys and "시료 평균 인장강도 (MPa)" in keys
+    assert w.save_to_db() == (0, 0)  # 이 종류들은 DB 에 넣지 않음
+    w.open_paths([str(icp_xlsx(tmp_path))])
+    ax = w.fig.axes[0]
+    assert w.mode.currentText() == "ICP" and len(ax.patches) == 8 and ax.get_yscale() == "linear"  # 132~8423: 100배 안 됨
+    w.open_paths([str(dm3_file(tmp_path, amorphous(), 0.035))])
+    assert w.mode.currentText() == "TEM" and w.sem_tab.photos[-1]["path"].suffix == ".dm3"  # SEM 탭에도
+    for kind, f in (("AES", aes_csv(tmp_path)), ("PFA", pfa_csv(tmp_path))):
+        w.open_paths([str(f)])
+        assert w.mode.currentText() == kind and w.fig.axes[0].get_lines()
+    assert not w.unsaved()
+
+
+# ------------------------------------------------------------------ VSM 밤 자동 처리
+def test_vsm_auto_run(tmp_path):
+    from datalab import db, vsm_auto
+    from tests.test_vsm import lakeshore, loop
+
+    folder = tmp_path / "VSM" / "241030"
+    folder.mkdir(parents=True)
+    h, m = loop(20.0)
+    lakeshore(folder, {"hc": 20, "mr": 1, "ms": 1}, h, m)
+    (folder / "메모.txt").write_text("1 2\n3 4\n", encoding="utf-8")  # 장비 형식 아님 → 건너뜀
+    data = tmp_path / "data"
+    assert vsm_auto.auto_run(folder.parent, data) == 0
+    log = (data / "VSM_자동처리.log").read_text(encoding="utf-8")
+    assert "저장 1" in log and "VSM 아님 1" in log and "실패 0" in log
+    store = db.Store(data)
+    try:
+        s = store.samples("", "VSM")
+        assert len(s) == 1 and s[0]["name"] == "X1 (241030)"
+    finally:
+        store.close()
+    assert vsm_auto.auto_run(folder.parent, data) == 0
+    assert "이미 있음 1" in (data / "VSM_자동처리.log").read_text(encoding="utf-8").splitlines()[-1]

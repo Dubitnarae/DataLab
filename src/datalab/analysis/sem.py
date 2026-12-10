@@ -57,8 +57,24 @@ def guess_kind(path: str | Path) -> str:
     return "분말 겉모습"
 
 
+def _dm3_gray(path: str | Path):
+    """TEM .dm3 → 8비트 회색(0.5~99.5 % 밝기를 늘림). 명시야 TEM 은 바탕이 밝고 입자가 어두워 SEM 과 반대 →
+    중앙값이 중간보다 밝으면 뒤집어 입자를 밝게.
+    shortcut: 바탕 밝기로만 뒤집기를 정함, 입자가 화면 대부분을 덮은 명시야 사진은 틀릴 수 있음 — 그러면 뒤집기 칸을 만듦."""
+    from datalab.io.dm3 import read_dm3
+
+    d = read_dm3(path)
+    lo, hi = np.percentile(d.image, [0.5, 99.5])
+    g = np.clip((d.image - lo) / max(hi - lo, 1e-9) * 255, 0, 255).astype(np.uint8)
+    if np.median(g) > 127:
+        g = 255 - g
+    return g, d
+
+
 def load_gray(path: str | Path) -> np.ndarray:
-    """한글 경로도 읽히게 np.fromfile 로 읽는다."""
+    """한글 경로도 읽히게 np.fromfile 로 읽는다. TEM .dm3 도(_dm3_gray)."""
+    if str(path).lower().endswith(".dm3"):
+        return _dm3_gray(path)[0]
     img = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_GRAYSCALE)
     if img is None:
         raise ValueError(f"사진을 읽지 못함: {path}")
@@ -635,8 +651,13 @@ def analyze(path: str | Path, opts: dict | None = None, kind: str | None = None)
     """사진 한 장: 눈금 + 입자 + 요약. 눈금을 못 읽으면 um_per_px=None(픽셀 단위 요약, 화면에서 직접 입력).
     kind 가 성형체 단면이면 입자 대신 잘린 면을 재고 face_pct(면 면적 비율 %)를 함께 돌려준다."""
     o = {**DEFAULTS, **(opts or {})}
-    gray = load_gray(path)
-    sc = read_scale(gray)
+    if str(path).lower().endswith(".dm3"):  # 아래 정보 띠·눈금 글자가 없고 픽셀 크기가 파일 안에 있음
+        gray, d = _dm3_gray(path)
+        sc = {"y0": gray.shape[0], "bar_px": 0, "bar_um": None, "mag": d.meta.get("배율"),
+              "um_per_px": d.um_per_px, "text": "dm3 보정값"}
+    else:
+        gray = load_gray(path)
+        sc = read_scale(gray)
     face_pct = None
     if kind == COMPACT:
         parts, face_pct = find_cut_faces(gray, sc["y0"])

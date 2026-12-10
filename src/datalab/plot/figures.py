@@ -304,18 +304,45 @@ def draw_sta(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]],
 
 
 def draw_xy(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]], xlabel: str, ylabel: str,
-            layout: str = "한 그래프", logx: bool = True) -> list:
-    """PSA(입도 분포)·LCR(투자율–주파수)처럼 곡선만 겹쳐 그리는 종류. 가로축은 기본 로그."""
+            layout: str = "한 그래프", logx: bool = True, invert_x: bool = False, logy: bool = False) -> list:
+    """PSA(입도 분포)·LCR(투자율–주파수)·XPS·AES·인장·PFA·TEM 처럼 곡선만 겹쳐 그리는 종류.
+    logx: 가로 로그(PSA·LCR), invert_x: 큰 값이 왼쪽(XPS 결합 에너지)."""
     panels, axs = _panels(fig, items, layout)
     for k, ((name, x, y, kw), ax) in enumerate(zip(items, axs)):
         _plot(ax, name, x, y, kw, k)
-    if logx:
-        for p in panels:
-            for a in _siblings(p):
+    for p in panels:
+        for a in _siblings(p):
+            if logx:
                 a.set_xscale("log")
+            if logy:
+                a.set_yscale("log")
+            if invert_x and not a.xaxis_inverted():
+                a.invert_xaxis()
     _labels(panels, xlabel, ylabel, layout == STACK)
     _hide_empty(panels, axs)
     return panels
+
+
+def draw_bars(fig: Figure, items: list[tuple[str, np.ndarray, dict]], cats: list[str], ylabel: str,
+              logy: bool | None = None) -> list:
+    """ICP 처럼 항목(원소)마다 시료 막대를 나란히. items: (표시명, 항목별 값, 선 모양 — 색만 씀).
+    logy None 이면 값 범위가 100배를 넘을 때 로그(주성분 % 와 미량 ppm 이 한 그림에 보이게)."""
+    ax = fig.subplots()
+    n = max(len(items), 1)
+    w = 0.8 / n
+    x = np.arange(len(cats))
+    for k, (name, y, kw) in enumerate(items):
+        ax.bar(x - 0.4 + w * (k + 0.5), y, w, label=name, color=kw.get("color") or f"C{k % 10}")
+    ax.set_xticks(x, cats)
+    vals = np.concatenate([np.asarray(y, float) for _, y, _ in items]) if items else np.array([])
+    vals = vals[np.isfinite(vals) & (vals > 0)]
+    if logy or (logy is None and vals.size and vals.max() / vals.min() > 100):
+        ax.set_yscale("log")
+    ax.set_xlabel("Element")
+    ax.set_ylabel(ylabel)
+    if len(items) > 1:
+        ax.legend()
+    return [ax]
 
 
 def _peak_labels(labels: list) -> None:

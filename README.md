@@ -26,10 +26,19 @@ VSM(M-H 루프)·XRD 결과를 해석하고 논문·PPT용 그래프를 그리�
     - 크기 기준(원 등가 지름 등), 구형도 정의(a/b·b/a), 찌그러짐 기준은 왼쪽에서 바꾼다. 표는 복사해 Excel에 붙여 넣는다
     - **성형체 단면**(사진 종류에서 고름, Ctrl+A 로 여러 장 한 번에): 납작하게 잘린 입자 면의 크기·모양과 면 면적 비율. 크기는 실제 지름보다 작게 나오고, 놓치거나 잘못 잡는 면이 있으니 윤곽을 눈으로 확인한다
     - 눈금은 사진 아래 JEOL 정보 띠 형식만 확인함(못 읽으면 픽셀 단위). 벌크 단면 기공률·EDS 등은 아직 재지 않음
+    - TEM .dm3 도 열림: 눈금은 파일 안 보정값(글자 읽기 없음), 밝은 바탕 명시야 사진은 뒤집어 입자를 밝게
 
 ## 읽는 파일
 - VSM: Lake Shore 8600 csv(장비 계산값과 다시 계산한 값을 대조), 옛 IDEAS VSM txt, 숫자 2열 텍스트(첫 열 H, 둘째 열 M)
 - XRD: .xrdml, .rasx, X'Pert csv, 2열 텍스트 — 판정·피크·결정립 크기는 [xrdcheck](https://github.com/Dubitnarae/xrd-amorph-checker) 결과를 그대로 보여 준다.
+- 그래프만 겹쳐 그리고 파일 속 값을 결과 표로 보여 주는 종류(DB 에는 넣지 않음 — 원본 파일이 곧 기록):
+  - XPS: Thermo Avantage 내보내기 엑셀(.xlsx — 스캔마다 시료 하나, Peak Table 원자 %). 옛 .xls·원본 .VGD 는 못 읽음
+  - AES: 깊이 분포 「… Concentration.csv」(원소마다 시료 하나, 산소는 산화층 반감 위치)
+  - 인장: 만능재료시험기 CSV(시편마다 시료 하나, 응력-변형률 — 변형률은 스트로크 기준, 값은 장비 결과 + 시료별 평균 ± 표준편차)
+  - PFA: Powder Flow Analyzer CSV(눈사태 에너지 추이, 장비 요약값)
+  - ICP: ICP-OES 결과 엑셀(시료마다 시료 하나, 원소별 막대)
+  - TEM: Gatan .dm3 — FFT 반지름 분포. 고배율(픽셀 ≤ 0.1 nm)은 FFT 점 세기로 결정 격자·비정질 halo·애매 판정과 간격 d, 회절 사진은 첫 고리 d
+- 밤 자동 처리(작업 스케줄러): `DataLab.exe --sem-auto|--xrd-auto|--sta-auto|--vsm-auto <폴더>` — VSM 은 장비 형식(Lake Shore csv·IDEAS txt)만 DB 에 저장
 
 ## VSM 계산
 - Hc: M이 0을 지나는 자장들의 절댓값 평균(장비와 같은 식). 루프가 치우치면 반폭과 치우침(H 바이어스)을 함께 표시

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from datalab.io.curve import load_curves
 from datalab.io.lcr import is_lcr, read_lcr
 from datalab.io.sta import StaData, is_sta, read_sta
 from datalab.io.vsm import UnsupportedVsmFile, VsmData, read_vsm
@@ -12,7 +13,8 @@ __all__ = ["load_any", "VsmData", "UnsupportedVsmFile", "read_vsm", "StaData", "
 
 
 def load_any(path: str | Path) -> tuple[str, object]:
-    """("VSM", VsmData), ("XRD", xrdcheck Pattern), ("STA", StaData) 또는 ("LCR", LcrData). 모두 아니면 ValueError.
+    """("VSM", VsmData), ("XRD", xrdcheck Pattern), ("STA", StaData), ("LCR", LcrData)
+    또는 io/curve.py 종류 (「XPS」 등, [Curve…]). 모두 아니면 ValueError.
 
     순서: NETZSCH STA CSV → VSM 장비 형식 → XRD 전용 형식(.xrdml·.rasx) → XRD 읽기 → H에 음수가 있는 숫자 2열(VSM).
     STA 가 맨 앞: 온도가 모두 양수라 그냥 두면 XRD 숫자 열로 잘못 읽힘.
@@ -20,6 +22,9 @@ def load_any(path: str | Path) -> tuple[str, object]:
     from xrdcheck.io import load_pattern
 
     path = Path(path)
+    curves = load_curves(path)  # XPS·AES·인장·PFA·ICP·TEM: ("종류", [Curve…]) — 곡선 여럿
+    if curves:
+        return curves
     if is_sta(path):
         return "STA", read_sta(path)
     if is_lcr(path):

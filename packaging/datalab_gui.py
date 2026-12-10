@@ -22,6 +22,10 @@ if __name__ == "__main__":
         from datalab.sta_auto import auto_run as sta_auto_run
 
         sys.exit(sta_auto_run(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--vsm-auto":  # 작업 스케줄러: 창 없이 VSM 새 원본 재서 DB 저장
+        from datalab.vsm_auto import auto_run as vsm_auto_run
+
+        sys.exit(vsm_auto_run(sys.argv[2]))
     from datalab.gui.app import run
 
     sys.exit(run(sys.argv[1:]))
