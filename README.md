@@ -32,7 +32,7 @@ VSM(M-H 루프)·XRD 결과를 해석하고 논문·PPT용 그래프를 그리�
 - VSM: Lake Shore 8600 csv(장비 계산값과 다시 계산한 값을 대조), 옛 IDEAS VSM txt, 숫자 2열 텍스트(첫 열 H, 둘째 열 M)
 - XRD: .xrdml, .rasx, X'Pert csv, 2열 텍스트 — 판정·피크·결정립 크기는 [xrdcheck](https://github.com/Dubitnarae/xrd-amorph-checker) 결과를 그대로 보여 준다.
 - 그래프만 겹쳐 그리고 파일 속 값을 결과 표로 보여 주는 종류(DB 에는 넣지 않음 — 원본 파일이 곧 기록):
-  - XPS: Thermo Avantage 내보내기 엑셀(.xlsx — 스캔마다 시료 하나, Peak Table 원자 %). 옛 .xls·원본 .VGD 는 못 읽음
+  - XPS: Thermo Avantage 내보내기 엑셀(.xlsx — 스캔마다 시료 하나, Peak Table 원자 %)와 옛 .xls(Titles 시트의 survey·narrow 피크 표). 원본 .VGD 는 못 읽음
   - AES: 깊이 분포 「… Concentration.csv」(원소마다 시료 하나, 산소는 산화층 반감 위치)
   - 인장: 만능재료시험기 CSV(시편마다 시료 하나, 응력-변형률 — 변형률은 스트로크 기준, 값은 장비 결과 + 시료별 평균 ± 표준편차)
   - PFA: Powder Flow Analyzer CSV(눈사태 에너지 추이, 장비 요약값)

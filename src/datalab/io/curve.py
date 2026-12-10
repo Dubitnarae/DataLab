@@ -59,6 +59,8 @@ def load_curves(path: str | Path) -> tuple[str, list[Curve]] | None:
         if icp.is_icp(path):
             return "ICP", icp.read_icp(path)
         return None
+    if suf == ".xls":  # 옛 엑셀은 Avantage XPS 만
+        return ("XPS", xps.read_xps(path)) if xps.is_xps(path) else None
     if suf == ".csv":
         for kind, is_, read in (("AES", aes.is_aes, aes.read_aes), ("인장", utm.is_utm, utm.read_utm),
                                 ("PFA", pfa.is_pfa, pfa.read_pfa)):

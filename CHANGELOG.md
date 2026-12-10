@@ -1,5 +1,9 @@
 # 변경 기록
 
+## v0.16.1 — 2026-12-10 (XPS 옛 .xls)
+
+- XPS 옛 엑셀(.xls)도 엶: 스캔 시트는 xlsx 와 같고, 피크 표는 Titles 시트의 survey scan·narrow scan 두 표에서 읽음(원소 스캔은 narrow 값, 「XPS Survey」는 survey 원자 %)
+
 ## v0.16.0 — 2026-12-10 (XPS·AES·인장·PFA·ICP·TEM, VSM 밤 자동 처리)
 
 - 그래프 탭 새 종류 6개(파일을 열면 종류가 정해짐, 한 파일에 곡선이 여럿이면 시료 여러 개로 펼침, DB 에는 넣지 않음):

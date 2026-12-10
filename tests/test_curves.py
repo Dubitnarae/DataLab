@@ -144,6 +144,28 @@ def test_xps(tmp_path):
     assert fe.summary["원자 %"] == 6.18 and fe.summary["피크 BE (eV)"] == 710.65
 
 
+def test_xps_titles_two_blocks(tmp_path):
+    """옛 .xls 모양: 피크 표가 Titles 에 survey·narrow 두 덩어리, 전체 스캔 시트는 「XPS Survey」."""
+    import openpyxl
+
+    from datalab.io import xps as xps_io
+
+    p = xps_xlsx(tmp_path)
+    wb = openpyxl.load_workbook(p)
+    del wb["Peak Table"]
+    ws = wb.copy_worksheet(wb["O1s Scan"])
+    ws.title = "XPS Survey"
+    t = wb.create_sheet("Titles")
+    for r in (["survey scan", "Name ", "Peak BE", "FWHM eV", "Atomic %"], [None, "Fe2p", 710.0, 3.0, 40.0],
+              [None, "O1s", 531.0, 2.0, 60.0], [None],
+              ["narrow scan", "Name ", "Peak BE", "FWHM eV", "Atomic %"], [None, "Fe2p3 Scan A", 710.7, 1.5, 2.5]):
+        t.append(r)
+    wb.save(p)
+    cs = {c.sample_name.split(" · ")[1]: c.summary for c in xps_io.read_xps(p)}
+    assert cs["Fe2p"]["피크 BE (eV)"] == 710.7 and cs["Fe2p"]["원자 %"] == 2.5  # narrow 줄 먼저
+    assert cs["XPS Survey"] == {"Fe2p (at.%)": 40.0, "O1s (at.%)": 60.0, "최대 Counts/s": cs["XPS Survey"]["최대 Counts/s"]}
+
+
 def test_aes(tmp_path):
     kind, cs = load_any(aes_csv(tmp_path))
     assert kind == "AES" and [c.meta["element"] for c in cs] == ["O1.ls1", "Ni1"]  # 끝의 합친 표는 안 읽음
