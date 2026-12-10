@@ -144,6 +144,34 @@ def test_xps(tmp_path):
     assert fe.summary["원자 %"] == 6.18 and fe.summary["피크 BE (eV)"] == 710.65
 
 
+def test_xps_depth_profile(tmp_path):
+    """「…_depth.xlsx」: 시간만 있는 at.% 시트, wt% 시트보다 깊이(nm) 있는 at.% 시트를 고름. 전부 0 인 원소는 뺌."""
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    t = np.arange(10.0)
+    o = 20 - 15 / (1 + np.exp(-(t - 4)))  # 표면에 산소가 많은 분포
+    for title, axes, unit in (("Atomic % Profile", ["Etch Time (EtchTime)"], "Atomic % (%)"),
+                              ("Weight", ["Etch Depth (EtchDepth)", "Etch Time (EtchTime)"], "Atomic Weight Percent (%)"),
+                              ("Atomic % Profile (1)", ["Etch Depth (EtchDepth)", "Etch Time (EtchTime)"], "Atomic % (%)")):
+        ws = wb.create_sheet(title)
+        n = len(axes)
+        ws.append(["Axis", "Peaks", "Elements=", 3])
+        ws.append([None] * n + ["Peaks (P)\\Peaks", "O1s", "Li1s", "Zr3d5"])
+        ws.append(axes)
+        ws.append(["nm", "s"][:n] if n == 2 else ["s"])
+        ws.cell(ws.max_row, n + 2, unit)
+        for i in range(10):
+            ws.append(([t[i] * 3.5, t[i] * 5] if n == 2 else [t[i] * 5]) + [None, float(o[i]), float(100 - o[i]), 0])
+    p = tmp_path / "LLZO_depth.xlsx"
+    wb.save(p)
+    kind, cs = load_any(p)
+    assert kind == "XPS" and [c.sample_name for c in cs] == ["LLZO · O1s", "LLZO · Li1s"]
+    assert cs[0].xlabel == "Etch depth (nm)" and cs[0].x[-1] == pytest.approx(31.5)
+    assert cs[0].summary["산화층 반감 위치"] == pytest.approx(4 * 3.5, abs=1)  # 초 단위(≈20)가 아니라 nm
+
+
 def test_xps_titles_two_blocks(tmp_path):
     """옛 .xls 모양: 피크 표가 Titles 에 survey·narrow 두 덩어리, 전체 스캔 시트는 「XPS Survey」."""
     import openpyxl

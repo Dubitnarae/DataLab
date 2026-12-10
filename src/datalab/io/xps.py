@@ -2,6 +2,8 @@
 
 시트마다 스캔 하나(Survey, Fe2p Scan …): 「Binding Energy (E)」 머리줄 아래 [BE, 빈칸, Counts/s, 빈칸, Backgnd.].
 「Peak Table」 시트: Name·Start BE·Peak BE·End BE·Height CPS·FWHM eV·Area·Atomic %.
+깊이 분포(「…_depth.xlsx」): 「Atomic % Profile」 시트의 「Peaks (P)\\Peaks」 머리줄 오른쪽이 원소, 다음 줄이
+가로축 이름(Etch Depth·Etch Time …), 그다음 단위 줄 아래가 값. 원소마다 곡선 하나(깊이 nm 가 있는 시트를 먼저).
 옛 .xls 는 스캔 시트가 같고, 피크 표는 「Titles」 시트에 survey scan·narrow scan 두 덩어리로 있다.
 Avantage 원본(.VGD, OLE)과 같은 폴더의 .xml(차트 모양 정보뿐)은 읽지 않는다.
 """
@@ -16,6 +18,7 @@ import numpy as np
 from datalab.io.curve import Curve, num
 
 HEAD = "Binding Energy (E)"
+PROFILE = "Peaks (P)\\Peaks"
 
 
 class _Xls:
@@ -60,7 +63,7 @@ def is_xps(path: str | Path) -> bool:
         if "Peak Table" in wb.sheetnames:
             return True
         ws = wb.worksheets[0]
-        return any(r and r[0] == HEAD for _, r in zip(range(30), ws.iter_rows(values_only=True)))
+        return any(r and (r[0] == HEAD or PROFILE in r) for _, r in zip(range(30), ws.iter_rows(values_only=True)))
     finally:
         wb.close()
 
@@ -74,6 +77,45 @@ def _scan(ws) -> tuple[np.ndarray, np.ndarray] | None:
             x.append(r[0])
             y.append(r[2])
     return (np.array(x, float), np.array(y, float)) if len(x) > 2 else None
+
+
+def _profile(ws) -> tuple[str, np.ndarray, dict[str, np.ndarray]] | None:
+    """at.% 깊이 분포 시트면 (가로축 이름, x, {원소: at.%}), 아니면 None."""
+    rows = iter(ws.iter_rows(values_only=True))
+    for r in rows:
+        if r and PROFILE in r:
+            break
+    else:
+        return None
+    k = list(r).index(PROFILE)
+    els = [str(c).strip() for c in r[k + 1:] if c]
+    axes, units = next(rows, ()), next(rows, ())
+    if not any("Atomic %" in str(c) for c in units if c):  # Atomic Weight Percent 시트는 건너뜀
+        return None
+    names = [str(c).split(" (")[0] for c in axes[:k] if c]
+    ax = 0 if "Etch Depth" not in names else names.index("Etch Depth")
+    data = []
+    for r in rows:
+        if not (r and isinstance(r[0], (int, float))):
+            break
+        data.append([r[ax]] + [c if isinstance(c, (int, float)) else np.nan for c in r[k + 1:k + 1 + len(els)]])
+    if len(data) < 3:
+        return None
+    a = np.array(data, float)
+    unit = units[ax] or ""
+    return f"{names[ax]} ({unit})" if unit else names[ax], a[:, 0], dict(zip(els, a[:, 1:].T))
+
+
+def _profiles(path: Path, wb, base: str) -> list[Curve]:
+    from datalab.io.aes import depth_summary
+
+    found = [p for p in map(_profile, wb.worksheets) if p]
+    if not found:
+        return []
+    xl, x, cols = max(found, key=lambda p: p[0].startswith("Etch Depth"))
+    return [Curve(path, f"{base} · {el}", x, y, xl.capitalize(), "Concentration (at.%)",
+                  depth_summary(x, y, el), {"element": el})
+            for el, y in cols.items() if np.nanmax(y) > 0]  # 전부 0 인 원소는 뺌
 
 
 def peak_table(wb) -> list[dict]:
@@ -107,7 +149,7 @@ def read_xps(path: str | Path) -> list[Curve]:
     try:
         peaks = peak_table(wb)
         base = re.sub(r"_(survey|narrow|depth\w*)$", "", path.stem, flags=re.I)
-        out = []
+        out = _profiles(path, wb, base)
         for ws in wb.worksheets:
             if ws.title in ("Peak Table", "Experiment", "Titles"):
                 continue

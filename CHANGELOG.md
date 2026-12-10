@@ -1,5 +1,9 @@
 # 변경 기록
 
+## v0.16.2 — 2026-12-10 (XPS 깊이 분포)
+
+- XPS 깊이 분포 엑셀(「…_depth.xlsx」, Atomic % Profile 시트)도 엶: 원소마다 at.% − 식각 깊이(nm, 없으면 식각 시간) 곡선, 결과 표에 표면·안쪽·최대와 산소 산화층 반감 위치(AES 와 같은 방식). 전부 0 인 원소는 뺌
+
 ## v0.16.1 — 2026-12-10 (XPS 옛 .xls)
 
 - XPS 옛 엑셀(.xls)도 엶: 스캔 시트는 xlsx 와 같고, 피크 표는 Titles 시트의 survey scan·narrow scan 두 표에서 읽음(원소 스캔은 narrow 값, 「XPS Survey」는 survey 원자 %)

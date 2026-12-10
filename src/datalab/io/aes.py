@@ -67,6 +67,17 @@ def oxide_depth(x: np.ndarray, y: np.ndarray) -> float | None:
     return None
 
 
+def depth_summary(x: np.ndarray, y: np.ndarray, el: str, u: str = "at.%") -> dict:
+    """깊이 분포 곡선 하나의 요약(AES·XPS 깊이 분포 공용). 산소면 산화층 반감 위치도."""
+    row = {f"표면 (처음 3점, {u})": float(y[:3].mean()), f"안쪽 (끝 5점, {u})": float(y[-5:].mean()),
+           f"최대 ({u})": float(y.max()), "최대 위치": float(x[int(np.argmax(y))])}
+    if u == "at.%" and element(el) == "O":
+        d = oxide_depth(x, y)
+        if d is not None:
+            row["산화층 반감 위치"] = d
+    return row
+
+
 def read_aes(path: str | Path) -> list[Curve]:
     path = Path(path)
     blocks = _blocks(_lines(path))
@@ -78,12 +89,7 @@ def read_aes(path: str | Path) -> list[Curve]:
     out = []
     for el, a in blocks.items():
         x, y = a[:, 0], a[:, 1]
-        row = {f"표면 (처음 3점, {u})": float(y[:3].mean()), f"안쪽 (끝 5점, {u})": float(y[-5:].mean()),
-               f"최대 ({u})": float(y.max()), "최대 위치": float(x[int(np.argmax(y))])}
-        if conc and element(el) == "O":
-            d = oxide_depth(x, y)
-            if d is not None:
-                row["산화층 반감 위치"] = d
         out.append(Curve(path, f"{base} · {el}", x, y, "Sputter time",
-                         "Concentration (at.%)" if conc else "Intensity (counts)", row, {"element": el}))
+                         "Concentration (at.%)" if conc else "Intensity (counts)", depth_summary(x, y, el, u),
+                         {"element": el}))
     return out
