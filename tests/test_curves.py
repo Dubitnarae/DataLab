@@ -426,7 +426,14 @@ def test_xps_vgp_peaks(monkeypatch):
         return b"\x01\x80junk" + struct.pack("<I", len(b)) + b + struct.pack("<5d", area, ke, h, fw, 0.3) + bytes(40)
 
     data = b"CFittedPeakItem" + rec("O1s Scan A", 300.0, 956.48, 100.0, 1.4) + rec("O1s Scan B", 100.0, 954.8, 50.0, 2.4) \
-        + rec("C1s Scan A", 50.0, 1201.88, 30.0, 1.1)
+        + rec("C1s Scan A", 50.0, 1201.88, 30.0, 1.1) + rec("O1s Scan C", 40.0, 951.16, 20.0, 2.6)
+
+    def item(name, ke, h):  # 피크 표 CPeakItem: GUID, u32, [길이]만든 사람, u32, [길이]이름, 54바이트 뒤 운동 에너지·높이
+        who, b = "X\0".encode("utf-16-le"), (name + "\0").encode("utf-16-le")
+        return (xps_io._PEAK_ITEM + struct.pack("<II", 7, len(who)) + who + struct.pack("<II", 0, len(b)) + b
+                + bytes(54) + struct.pack("<2d", ke, h) + bytes(40))
+
+    table = item("O1s Scan A", 956.48, 100.0) + item("Na Augerline", 951.16, 20.0)
 
     class Fake:
         def __init__(self, _):
@@ -439,17 +446,19 @@ def test_xps_vgp_peaks(monkeypatch):
             return False
 
         def exists(self, s):
-            return s == "Fitted Peaks/Contents"
+            return s in ("Fitted Peaks/Contents", "Peaks/Contents")
 
         def openstream(self, s):
-            return io.BytesIO(data)
+            return io.BytesIO(data if s.startswith("Fitted") else table)
 
     monkeypatch.setattr(olefile, "OleFileIO", Fake)
     pk = xps_io.vgp_peaks("x.vgp")
-    assert [p["name"] for p in pk] == ["O1s Scan A", "O1s Scan B", "C1s Scan A"]
+    assert [p["name"] for p in pk] == ["O1s Scan A", "O1s Scan B", "C1s Scan A", "O1s Scan C"]
+    assert [p["label"] for p in pk] == ["O1s A", "O1s B", "C1s A", "Na Augerline"]  # 표에서 바꾼 이름(Auger)
     assert pk[0]["BE"] == pytest.approx(530.2) and pk[0]["FWHM"] == 1.4
     row = xps_io._fit_rows(pk, "O1s")
     assert row["O1s A 면적 비 (%)"] == 75.0 and row["O1s B BE (eV)"] == pytest.approx(531.88)
+    assert row["Na Augerline BE (eV)"] == pytest.approx(535.52) and "Na Augerline 면적 비 (%)" not in row
     assert not any(k.startswith("C1s") for k in row)
 
 

@@ -184,6 +184,7 @@ def vgp_peaks(path: str | Path) -> list[dict]:
         if not f.exists("Fitted Peaks/Contents"):
             return []
         d = f.openstream("Fitted Peaks/Contents").read()
+        table = _peak_table_names(f.openstream("Peaks/Contents").read()) if f.exists("Peaks/Contents") else []
     out = []
     for m in re.finditer(rb"(?s)(.{4})((?:[\x20-\x7e]\x00){2,60})\x00\x00", d):
         if struct.unpack("<I", m.group(1))[0] != len(m.group(2)) + 2 or m.end() + 40 > len(d):
@@ -191,8 +192,33 @@ def vgp_peaks(path: str | Path) -> list[dict]:
         area, ke, h, fw, lg = struct.unpack_from("<5d", d, m.end())
         # 이름처럼 보이는 다른 글자와 가리려고 값이 말이 되는지 확인
         if all(map(math.isfinite, (area, ke, h, fw, lg))) and 0 < ke < 2000 and 0 < fw < 30 and 0 <= lg <= 1 and h >= 0:
-            out.append({"name": m.group(2).decode("utf-16-le"), "BE": AL_KA - ke, "height": h, "FWHM": fw,
-                        "area": area, "LG": lg})
+            name = m.group(2).decode("utf-16-le")
+            # 표에서 이름을 바꾼 성분(O1s Scan C → Na Augerline 처럼 Auger·겹친 피크)은 그 이름으로 보여 줌
+            label = next((n for n, k, hh in table if abs(k - ke) < 1e-6 and abs(hh - h) <= 1e-6 * max(h, 1)), name)
+            out.append({"name": name, "label": re.sub(r"\s*Scan\b", "", label), "BE": AL_KA - ke, "height": h,
+                        "FWHM": fw, "area": area, "LG": lg})
+    many = {lb for lb in (q["label"] for q in out) if sum(q["label"] == lb for q in out) > 1}
+    for p in out:  # 같은 이름이 여럿(Ag4s peak ×4)이면 원래 성분 글자를 붙여 가림
+        if p["label"] in many and p["label"] != re.sub(r"\s*Scan\b", "", p["name"]):
+            p["label"] += f" ({p['name'].split()[-1]})"
+    return out
+
+
+_PEAK_ITEM = bytes.fromhex("5ae90d01e568d211851a006097c81436")  # 「Peaks/Contents」 CPeakItem 레코드 앞 GUID
+
+
+def _peak_table_names(d: bytes) -> list[tuple[str, float, float]]:
+    """처리 문서 피크 표(「Peaks/Contents」)의 (이름, 운동 에너지, 높이). 깨진 레코드는 건너뜀."""
+    out = []
+    for r in d.split(_PEAK_ITEM)[1:]:
+        try:
+            i = 8 + struct.unpack_from("<I", r, 4)[0] + 4  # 만든 사람 이름 건너뜀
+            n = struct.unpack_from("<I", r, i)[0]
+            name = r[i + 4:i + 4 + n].decode("utf-16-le").rstrip("\0")
+            ke, h = struct.unpack_from("<2d", r, i + 4 + n + 54)
+            out.append((name, ke, h))
+        except (struct.error, UnicodeDecodeError):
+            continue
     return out
 
 
@@ -261,7 +287,7 @@ def fit_curves(x: np.ndarray, y: np.ndarray, fit: dict, reg: str) -> dict | None
         xr, yr = x[k[0]:k[-1] + 1], y[k[0]:k[-1] + 1]
         shapes = [gl_sum(xr, p) for p in inside]
         b = fit_background(xr, yr, sum(shapes))
-        comps = [(re.sub(r"\s*Scan\b", "", p["name"]), b + s) for p, s in zip(inside, shapes)]
+        comps = [(p.get("label") or re.sub(r"\s*Scan\b", "", p["name"]), b + s) for p, s in zip(inside, shapes)]
         out.append({"i0": int(k[0]), "x": xr, "bg": b, "comps": comps, "env": b + sum(shapes)})
     return {"regions": out} if out else None
 
@@ -281,13 +307,15 @@ def vgp_scans(path: str | Path) -> list[Path]:
 def _fit_rows(peaks: list[dict], reg: str) -> dict:
     """한 원소 스캔에 맞는 피팅 피크(이름이 그 원소로 시작: O1s → O1s Scan A)를 결과 표 열로."""
     mine = sorted((p for p in peaks if p["name"].lower().startswith(reg.lower())), key=lambda p: p["name"])
-    tot = sum(p["area"] for p in mine) or 1.0
+    labels = [p.get("label") or re.sub(r"\s*Scan\b", "", p["name"]) for p in mine]
+    own = [n.lower().startswith(reg.lower()) for n in labels]  # Na Augerline 처럼 다른 이름은 면적 비에서 뺌
+    tot = sum(p["area"] for p, o in zip(mine, own) if o) or 1.0
     row = {}
-    for p in mine:
-        n = re.sub(r"\s*Scan\b", "", p["name"])
+    for p, n, o in zip(mine, labels, own):
         row.update({f"{n} BE (eV)": round(p["BE"], 2), f"{n} FWHM (eV)": round(p["FWHM"], 2),
-                    f"{n} 높이 (counts/s)": round(p["height"], 1), f"{n} 면적": round(p["area"], 1),
-                    f"{n} 면적 비 (%)": round(100 * p["area"] / tot, 1)})
+                    f"{n} 높이 (counts/s)": round(p["height"], 1), f"{n} 면적": round(p["area"], 1)})
+        if o:
+            row[f"{n} 면적 비 (%)"] = round(100 * p["area"] / tot, 1)
     return row
 
 
