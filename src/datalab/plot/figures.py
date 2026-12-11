@@ -66,7 +66,7 @@ MARKERS = {"없음": "", "○": "o", "□": "s", "△": "^", "◇": "D", "×": "
 STACK = "세로 쌓기(시료마다 한 칸)"
 LAYOUTS = {"한 그래프": (1, 1), "세로 2패널": (2, 1), "가로 2패널": (1, 2), "4패널(2×2)": (2, 2), "9패널(3×3)": (3, 3),
            STACK: None}
-_NOT_PLOT = ("panel", "right", "err", "levels", "fit")  # 시료 style 중 선 모양이 아닌 값(배치·오차 막대)
+_NOT_PLOT = ("panel", "right", "err", "levels", "fit", "marks")  # 시료 style 중 선 모양이 아닌 값(배치·오차 막대)
 
 
 def _panels(fig: Figure, items: list, layout: str) -> tuple[list, list]:
@@ -315,6 +315,8 @@ def draw_xy(fig: Figure, items: list[tuple[str, np.ndarray, np.ndarray, dict]], 
             _plot(ax, name, x, y, kw, k)
         if kw.get("fit"):
             _fit(ax, kw["fit"])
+        if kw.get("marks"):
+            _marks(ax, x, y, kw["marks"])
     for p in panels:
         for a in _siblings(p):
             if logx:
@@ -337,6 +339,23 @@ def _levels(ax, name, x, lv: dict) -> None:
     for j in range(n):
         lab = f"{name} — {lv['label']} {v[j]:.4g} {lv['unit']}".rstrip() if j in (0, n - 1) else "_nolegend_"
         ax.plot(x, y[:, j], color=cmap(j / max(n - 1, 1)), lw=0.8, label=lab)
+
+
+def _marks(ax, x, y, marks) -> None:
+    """XPS Survey 피크 이름: 그 위치 ±2 eV 안 꼭대기 위에 세로 글씨. 그래프 범위 밖 피크는 건너뜀."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if not x.size:
+        return
+    for be, name in marks:
+        near = np.abs(x - be) <= 2
+        if not (be == be and x.min() <= be <= x.max() and near.any()):  # be == be: NaN 거름
+            continue
+        ax.annotate(name, (be, np.nanmax(y[near])), xytext=(0, 4), textcoords="offset points", rotation=90,
+                    ha="center", va="bottom", fontsize="small")
+    if not getattr(ax, "_mark_room", False):  # 글씨 자리(시료 여럿이어도 한 번만)
+        lo, hi = ax.get_ylim()
+        ax.set_ylim(lo, hi + 0.2 * (hi - lo))
+        ax._mark_room = True
 
 
 def _fit(ax, fit: dict) -> None:

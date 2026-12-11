@@ -194,7 +194,7 @@ def vgp_peaks(path: str | Path) -> list[dict]:
         if all(map(math.isfinite, (area, ke, h, fw, lg))) and 0 < ke < 2000 and 0 < fw < 30 and 0 <= lg <= 1 and h >= 0:
             name = m.group(2).decode("utf-16-le")
             # 표에서 이름을 바꾼 성분(O1s Scan C → Na Augerline 처럼 Auger·겹친 피크)은 그 이름으로 보여 줌
-            label = next((n for n, k, hh in table if abs(k - ke) < 1e-6 and abs(hh - h) <= 1e-6 * max(h, 1)), name)
+            label = next((n for n, k, hh, _ in table if abs(k - ke) < 1e-6 and abs(hh - h) <= 1e-6 * max(h, 1)), name)
             out.append({"name": name, "label": re.sub(r"\s*Scan\b", "", label), "BE": AL_KA - ke, "height": h,
                         "FWHM": fw, "area": area, "LG": lg})
     many = {lb for lb in (q["label"] for q in out) if sum(q["label"] == lb for q in out) > 1}
@@ -207,8 +207,8 @@ def vgp_peaks(path: str | Path) -> list[dict]:
 _PEAK_ITEM = bytes.fromhex("5ae90d01e568d211851a006097c81436")  # 「Peaks/Contents」 CPeakItem 레코드 앞 GUID
 
 
-def _peak_table_names(d: bytes) -> list[tuple[str, float, float]]:
-    """처리 문서 피크 표(「Peaks/Contents」)의 (이름, 운동 에너지, 높이). 깨진 레코드는 건너뜀."""
+def _peak_table_names(d: bytes) -> list[tuple[str, float, float, int]]:
+    """처리 문서 피크 표(「Peaks/Contents」)의 (이름, 운동 에너지, 높이, 그 피크가 있는 스캔의 점 수 − 1). 깨진 레코드는 건너뜀."""
     out = []
     for r in d.split(_PEAK_ITEM)[1:]:
         try:
@@ -216,7 +216,7 @@ def _peak_table_names(d: bytes) -> list[tuple[str, float, float]]:
             n = struct.unpack_from("<I", r, i)[0]
             name = r[i + 4:i + 4 + n].decode("utf-16-le").rstrip("\0")
             ke, h = struct.unpack_from("<2d", r, i + 4 + n + 54)
-            out.append((name, ke, h))
+            out.append((name, ke, h, struct.unpack_from("<I", r, i + 4 + n + 16)[0]))
         except (struct.error, UnicodeDecodeError):
             continue
     return out
@@ -248,10 +248,19 @@ def vgp_fit(path: str | Path | None) -> dict:
     """처리 문서의 피팅 피크와 배경 구간. 없거나 깨졌으면 빈 값."""
     try:
         if path and Path(path).is_file():
-            return {"peaks": vgp_peaks(path), "bgs": vgp_backgrounds(path)}
+            return {"peaks": vgp_peaks(path), "bgs": vgp_backgrounds(path), "marks": vgp_marks(path)}
     except (OSError, struct.error):  # 깨진·잠긴 처리 문서 — 스펙트럼만
         pass
-    return {"peaks": [], "bgs": []}
+    return {"peaks": [], "bgs": [], "marks": []}
+
+
+def vgp_marks(path: str | Path) -> list[tuple[str, float, int]]:
+    """피크 표의 (이름, 결합 에너지, 스캔 점 수 − 1) — Survey 그래프에 피크 이름을 붙일 때(점 수로 Survey 것만 고름)."""
+    import olefile
+
+    with olefile.OleFileIO(str(path)) as f:
+        d = f.openstream("Peaks/Contents").read() if f.exists("Peaks/Contents") else b""
+    return [(n, AL_KA - ke, npts) for n, ke, _, npts in _peak_table_names(d)]
 
 
 def gl_sum(x, p: dict) -> np.ndarray:
@@ -368,7 +377,9 @@ def read_vgd(path: str | Path, fit: dict | None = None) -> list[Curve]:
     if fit is None:
         fit = vgp_fit(path.parent.with_suffix(".vgp") if path.parent.suffix.upper() == ".DATA" else None)
     meta = {"hv": AL_KA}
-    if not _survey(reg):
+    if _survey(reg):
+        meta["marks"] = [(be, nm) for nm, be, npts in fit.get("marks", []) if npts == n - 1 and " Scan " not in nm]
+    else:
         row.update(_fit_rows(fit["peaks"], reg))
         if tail or not any(path.parent.glob(f"{glob.escape(m.group(1))}_*.VGD")):
             fc = fit_curves(x, y, fit, reg)
@@ -437,7 +448,9 @@ def read_xps(path: str | Path) -> list[Curve]:
                 row["최대 Counts/s"] = float(np.nanmax(xy[1]))
             out.append(Curve(path, f"{base} · {reg}", xy[0], xy[1], "Binding energy (eV)", "Intensity (counts/s)",
                              {k: v for k, v in row.items() if not (isinstance(v, float) and np.isnan(v))},
-                             {"sheet": ws.title, "peaks": peaks, **({"levels": levels} if levels else {})},
+                             {"sheet": ws.title, "peaks": peaks, **({"levels": levels} if levels else {}),
+                              **({"marks": [(num(p.get("Peak BE")), p["Name"]) for p in peaks if p["_block"] == 0]}
+                                 if _survey(reg) else {})},
                              invert_x=True))
         if not out:
             raise ValueError(f"XPS 스캔 시트가 없습니다: {path.name}")

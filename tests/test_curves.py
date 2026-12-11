@@ -227,6 +227,16 @@ def test_xps_titles_two_blocks(tmp_path):
     cs = {c.sample_name.split(" · ")[1]: c.summary for c in xps_io.read_xps(p)}
     assert cs["Fe2p"]["피크 BE (eV)"] == 710.7 and cs["Fe2p"]["원자 %"] == 2.5  # narrow 줄 먼저
     assert cs["XPS Survey"] == {"Fe2p (at.%)": 40.0, "O1s (at.%)": 60.0, "최대 Counts/s": cs["XPS Survey"]["최대 Counts/s"]}
+    sv = next(c for c in xps_io.read_xps(p) if "Survey" in c.sample_name)
+    assert sv.meta["marks"] == [(710.0, "Fe2p"), (531.0, "O1s")]  # Survey 그래프 피크 이름(survey 덩어리만)
+    from matplotlib.figure import Figure
+
+    from datalab.plot import figures
+
+    ax = figures.draw_xy(Figure(), [("S", sv.x, sv.y, {"marks": sv.meta["marks"] + [(5000.0, "밖")]})], "BE", "I",
+                         invert_x=True)[0]
+    shown = [t.get_text() for t in ax.texts]
+    assert "밖" not in shown and set(shown) <= {"Fe2p", "O1s"}  # 그래프 범위 밖 피크는 안 씀
 
 
 def test_aes(tmp_path):
@@ -459,6 +469,8 @@ def test_xps_vgp_peaks(monkeypatch):
     row = xps_io._fit_rows(pk, "O1s")
     assert row["O1s A 면적 비 (%)"] == 75.0 and row["O1s B BE (eV)"] == pytest.approx(531.88)
     assert row["Na Augerline BE (eV)"] == pytest.approx(535.52) and "Na Augerline 면적 비 (%)" not in row
+    assert [(n, round(be, 2)) for n, be, _ in xps_io.vgp_marks("x.vgp")] == [("O1s Scan A", 530.2),
+                                                                           ("Na Augerline", 535.52)]
     assert not any(k.startswith("C1s") for k in row)
 
 

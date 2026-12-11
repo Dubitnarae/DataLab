@@ -973,13 +973,14 @@ class MainWindow(QMainWindow):
     def _levels(self, it: dict, c) -> dict:
         """XPS 식각 단계별 스펙트럼: 전 단계를 겹쳐 그리게 {"levels": …}, 단계마다 데이터 처리 탭 설정을 같이 적용.
         XPS 피팅이 있으면 {"fit": …}(배경·성분·envelope 를 겹쳐 그림)."""
+        out = {"marks": c.meta["marks"]} if c.meta.get("marks") else {}  # XPS Survey 피크 이름
         if c.meta.get("fit"):
-            return {"fit": self._fit_processed(it, c.meta["fit"])}
+            return {**out, "fit": self._fit_processed(it, c.meta["fit"])}
         lv = c.meta.get("levels")
         if not lv:
-            return {}
+            return out
         ys = [self.xy(it, y=lv["y"][:, j])[1] for j in range(lv["y"].shape[1])]
-        return {"levels": {**lv, "y": np.column_stack(ys)}}
+        return {**out, "levels": {**lv, "y": np.column_stack(ys)}}
 
     def _fit_processed(self, it: dict, fit: dict) -> dict:
         """피팅 곡선(배경·성분·envelope)에도 데이터 처리 탭 설정을 시료 곡선과 똑같이: 곡선을 시료 y 자리에 끼워
