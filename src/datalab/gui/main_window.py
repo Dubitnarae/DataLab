@@ -974,13 +974,35 @@ class MainWindow(QMainWindow):
         """XPS 식각 단계별 스펙트럼: 전 단계를 겹쳐 그리게 {"levels": …}, 단계마다 데이터 처리 탭 설정을 같이 적용.
         XPS 피팅이 있으면 {"fit": …}(배경·성분·envelope 를 겹쳐 그림)."""
         if c.meta.get("fit"):
-            # shortcut: 피팅 곡선은 원본 x 그대로(데이터 처리 탭 안 걸림), 기준 빼기와 같이 쓰면 어긋남 — 요청 오면 처리 적용
-            return {"fit": c.meta["fit"]}
+            return {"fit": self._fit_processed(it, c.meta["fit"])}
         lv = c.meta.get("levels")
         if not lv:
             return {}
         ys = [self.xy(it, y=lv["y"][:, j])[1] for j in range(lv["y"].shape[1])]
         return {"levels": {**lv, "y": np.column_stack(ys)}}
+
+    def _fit_processed(self, it: dict, fit: dict) -> dict:
+        """피팅 곡선(배경·성분·envelope)에도 데이터 처리 탭 설정을 시료 곡선과 똑같이: 곡선을 시료 y 자리에 끼워
+        같은 처리를 거친 뒤 피팅 구간만 잘라 냄(평활화 가장자리는 이웃 데이터와 섞임 — 시료 곡선과 같은 방식)."""
+        if not it.get("proc"):
+            return fit
+        y0 = np.array(self.raw_xy(it)[1], float)
+        xp = self.xy(it)[0]
+        regs = []
+        for r in fit["regions"]:
+            sl = slice(r["i0"], r["i0"] + r["x"].size)
+            m = (xp >= r["x"].min() - 1e-9) & (xp <= r["x"].max() + 1e-9)
+            if m.sum() < 2:  # 구간 자르기로 피팅 구간이 다 빠짐
+                continue
+
+            def f(v, sl=sl, m=m):
+                full = y0.copy()
+                full[sl] = v
+                return self.xy(it, y=full)[1][m]
+
+            regs.append({**r, "x": xp[m], "bg": f(r["bg"]), "comps": [(n, f(v)) for n, v in r["comps"]],
+                         "env": f(r["env"])})
+        return {"regions": regs}
 
     def xy_labels(self, kind: str) -> tuple[str, str]:
         """PSA·LCR 축 제목(분석 탭도 씀)."""

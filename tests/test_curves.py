@@ -502,3 +502,29 @@ def test_xps_fit_curves(monkeypatch):
     assert xps_io.fit_curves(x, y, {"peaks": peaks, "bgs": bgs}, "Ag3d") is None
     ax = figures.draw_xy(Figure(), [("O1s", x, y, {"fit": f})], "BE", "I", invert_x=True)[0]
     assert ax.get_legend_handles_labels()[1] == ["O1s", "Background", "O1s A", "O1s B", "Envelope"]
+
+
+def test_gui_xps_fit_processed(qtbot):
+    """데이터 처리 탭(구간·기준 빼기)이 피팅 곡선에도 시료 곡선과 똑같이 걸림."""
+    from types import SimpleNamespace
+
+    from datalab.gui.main_window import MainWindow
+    from datalab.io import xps as xps_io
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    x = np.round(np.arange(545.0, 524.95, -0.1), 2)
+    peaks = [{"name": "O1s Scan A", "BE": 530.2, "height": 1000.0, "FWHM": 1.4, "LG": 0.3, "area": 1}]
+    y = 5000 + 10 * (x - 535) + xps_io.gl_sum(x, peaks[0])
+    fit = xps_io.fit_curves(x, y, {"peaks": peaks, "bgs": [(536.5, 526.8, 0.1)]}, "O1s")
+    ref = {"kind": "XPS", "data": SimpleNamespace(x=x, y=np.full(x.size, 4000.0))}
+    w.items.append(ref)
+    it = {"kind": "XPS", "data": SimpleNamespace(x=x, y=y, meta={"fit": fit}),
+          "proc": {"xmin": 528.0, "xmax": 540.0, "ref": ref}}
+    (r,) = w._levels(it, it["data"])["fit"]["regions"]
+    xp, yp, _ = w.xy(it)
+    assert r["x"][0] == pytest.approx(536.5) and r["x"][-1] == pytest.approx(528.0)
+    k = (xp <= 536.5 + 1e-9) & (xp >= 528.0 - 1e-9)
+    assert np.max(np.abs(r["env"] - yp[k])) < 1.0  # 기준 빼고 잘린 데이터 위에 그대로
+    it["proc"] = {"xmin": 540.0}  # 피팅 구간이 다 빠지면 곡선 없음
+    assert w._levels(it, it["data"])["fit"]["regions"] == []

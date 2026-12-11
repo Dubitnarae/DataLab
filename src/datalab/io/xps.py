@@ -262,7 +262,7 @@ def fit_curves(x: np.ndarray, y: np.ndarray, fit: dict, reg: str) -> dict | None
         shapes = [gl_sum(xr, p) for p in inside]
         b = fit_background(xr, yr, sum(shapes))
         comps = [(re.sub(r"\s*Scan\b", "", p["name"]), b + s) for p, s in zip(inside, shapes)]
-        out.append({"x": xr, "bg": b, "comps": comps, "env": b + sum(shapes)})
+        out.append({"i0": int(k[0]), "x": xr, "bg": b, "comps": comps, "env": b + sum(shapes)})
     return {"regions": out} if out else None
 
 
