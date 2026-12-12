@@ -71,6 +71,16 @@ def _copy_table(t: QTableWidget) -> str:
     return text
 
 
+def derived_data(kind: str, d, x: np.ndarray, y: np.ndarray, name: str):
+    """원본 자료 d 에서 x·y 만 바꾼 새 자료(워크시트 열 계산, 작업 파일 열기)."""
+    if kind == "VSM":
+        return dataclasses.replace(d, h=x, m=y, m_err=None, device={}, sample_id=name)
+    if kind == "STA":  # 온도(x)는 원본 그대로, 신호만 바꿈
+        key = "dsc" if d.dsc is not None else "mass"
+        return dataclasses.replace(d, **{key: y}, sample_id=name, meta=dict(d.meta))
+    return dataclasses.replace(d, two_theta=x, counts=y, sample_name=name)
+
+
 class _Tab(QWidget):
     """대상 시료 고르기 + 그림 하나 + 결과 표. kinds: 고를 수 있는 시료 종류."""
     kinds = ("VSM", "XRD", "STA")
@@ -409,9 +419,8 @@ class ProcessTab(_Tab):
             it.pop("proc", None)
         it.pop("xrd_proc", None)
         if it["kind"] == "XRD" and p:
-            x, y, _ = self._processed(it, proc_an.for_calc(p))
-            try:  # XRD 판정·피크도 처리한 데이터로 다시(xrdcheck) — 「그래프에만」 평활화는 빼고
-                it["xrd_proc"] = xrd_an.analyze(dataclasses.replace(it["data"], two_theta=x, counts=y))
+            try:
+                self.mw.analyze_processed(it)
             except Exception as e:
                 QMessageBox.warning(self, "XRD 다시 해석 실패", f"그래프만 처리한 데이터로 그리고, 결과 표는 원본 해석입니다.\n{e}")
         self.mw.redraw()
@@ -722,18 +731,11 @@ class SheetTab(_Tab):
             return None
         d = it["data"]
         name = f"{it['name']} [{expr}]"
-        if it["kind"] == "VSM":
-            data = dataclasses.replace(d, h=x, m=new, m_err=None, device={}, sample_id=name)
-            item = {"kind": "VSM", "name": name, "data": data, "derived": True}
-        elif it["kind"] == "STA":  # 온도(x)는 원본 그대로, 신호만 바꿈
-            key = "dsc" if d.dsc is not None else "mass"
-            item = {"kind": "STA", "name": name, "derived": True,
-                    "data": dataclasses.replace(d, **{key: new}, sample_id=name, meta=dict(d.meta))}
-        else:
-            data = dataclasses.replace(d, two_theta=x, counts=new, sample_name=name)
-            item = {"kind": "XRD", "name": name, "data": data, "derived": True}
+        item = {"kind": it["kind"], "name": name, "data": derived_data(it["kind"], d, x, new, name), "derived": True,
+                "src": it.get("src")}  # src: 작업 저장이 나머지 값(단위·장비 정보)을 다시 읽을 원본
+        if it["kind"] == "XRD":
             try:
-                item["xrd_result"] = xrd_an.analyze(data)
+                item["xrd_result"] = xrd_an.analyze(item["data"])
             except Exception as e:
                 QMessageBox.warning(self, "XRD 해석 실패", f"새 시료를 만들 수 없습니다.\n{e}")
                 return None

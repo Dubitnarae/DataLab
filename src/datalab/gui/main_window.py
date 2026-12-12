@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from pathlib import Path
@@ -32,9 +33,10 @@ from datalab.plot import figures
 APP_TITLE = "DataLab"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".dm3"}  # SEM 탭에서 엶(.dm3 은 그래프 탭 TEM 에도)
 NO_DB = {"PSA", *curve_io.KINDS}  # DB 에 저장하지 않는 종류(파일 하나에 측정이 여럿 — io/curve.py)
-OPEN_FILTER = ("데이터·SEM·TEM 사진 (*.csv *.txt *.dat *.xy *.xrdml *.rasx *.xlsx *.xls *.vgd *.vgp *.dm3 *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
+OPEN_FILTER = ("데이터·SEM·TEM 사진·작업 (*.dlab *.csv *.txt *.dat *.xy *.xrdml *.rasx *.xlsx *.xls *.vgd *.vgp *.dm3 *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
                ";;모든 파일 (*)")
 TEMPLATE_DIR = Path.home() / "Documents" / "DataLab_Data" / "templates"  # CLAUDE.md: 사용자 데이터는 문서\DataLab_Data
+SESSION_DIR = Path.home() / "Documents" / "DataLab_Data" / "sessions"
 SAVE_FILTER = "PNG 600 dpi (*.png);;SVG 벡터 (*.svg);;PDF 벡터 (*.pdf);;EPS 벡터 (*.eps);;TIFF 600 dpi (*.tif)"
 BATCH_EXT = {"PNG 600 dpi": ".png", "SVG 벡터": ".svg", "PDF 벡터": ".pdf", "EPS 벡터": ".eps", "TIFF 600 dpi": ".tif"}
 
@@ -375,7 +377,7 @@ class MainWindow(QMainWindow):
         try:
             for a, w in self.ax_w.items():
                 for k in ("min", "max"):
-                    w[k].setText("" if o[a + k] is None else f"{float(o[a + k]):g}")
+                    w[k].setText("" if o[a + k] is None else f"{float(o[a + k]):.12g}")
                 w["step"].setValue(float(o[a + "step"] or 0))
                 w["log"].setChecked(bool(o[a + "log"]))
                 w["title"].setText(str(o[a + "title"] or ""))
@@ -545,6 +547,65 @@ class MainWindow(QMainWindow):
             return
         self.status.setText(f"템플릿 적용: {Path(path).name}")
 
+    # ------------------------------------------------------------ 작업 저장·이어 하기
+    def save_session(self, path: str | None = None) -> bool:
+        from datalab.gui import session
+
+        if not self.items:
+            self.status.setText("저장할 그래프 시료가 없습니다.")
+            return False
+        if not isinstance(path, str):  # 메뉴 triggered 는 bool 을 넘김
+            SESSION_DIR.mkdir(parents=True, exist_ok=True)
+            path, _ = QFileDialog.getSaveFileName(self, "작업 저장", getattr(self, "_session", None)
+                                                  or str(SESSION_DIR / "작업.dlab"), "DataLab 작업 (*.dlab)")
+            if not path:
+                return False
+        try:
+            session.save(self, path)
+        except OSError as e:
+            QMessageBox.warning(self, "작업 저장 실패", f"{path}\n{e}")
+            return False
+        self._session = path
+        self.status.setText(f"작업 저장: {path} (원본 데이터는 안 담김 — 원본 파일을 지우거나 옮기지 마세요)")
+        return True
+
+    def open_session(self, path: str | None = None) -> bool:
+        from datalab.gui import session
+
+        if not isinstance(path, str):
+            path, _ = QFileDialog.getOpenFileName(self, "작업 열기", str(SESSION_DIR), "DataLab 작업 (*.dlab)")
+            if not path:
+                return False
+        if self.items and self.isVisible() and QMessageBox.question(
+                self, "작업 열기", f"그래프 탭의 지금 시료 {len(self.items)}개를 목록에서 빼고 작업을 엽니다.\n"
+                "지금 작업이 필요하면 「아니요」를 누르고 먼저 저장하세요. 계속할까요?") != QMessageBox.StandardButton.Yes:
+            return False
+
+        def progress(text: str):
+            self.status.setText(text)
+            QApplication.processEvents()
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            notes = session.load(self, path, progress)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+            notes = None
+            error = f"{path}\n{type(e).__name__}: {e}"
+        finally:
+            QApplication.restoreOverrideCursor()
+        if notes is None:
+            self._fill_list()  # 중간까지 들어간 값이라도 화면과 그래프를 맞춤
+            QMessageBox.warning(self, "작업 열기 실패", error)
+            return False
+        self._session = path
+        self.main_tabs.setCurrentIndex(0)
+        self.status.setText(f"작업 열기: {Path(path).name} — 시료 {len(self.items)}개")
+        if notes:
+            QMessageBox.warning(self, "작업을 열었지만 확인할 것이 있습니다", "\n".join(notes[:20])
+                                + (f"\n… 외 {len(notes) - 20}건" if len(notes) > 20 else "")
+                                + "\n\n못 연 시료가 있을 때 같은 이름으로 저장하면 그 시료는 작업 파일에서 없어집니다.")
+        return True
+
     def _reset_axes(self):
         """VSM·XRD 를 바꾸면 축 값·패널별 축·주석(데이터 좌표)을 비운다."""
         self._axes_store = {}
@@ -696,6 +757,8 @@ class MainWindow(QMainWindow):
                               ("그림 클립보드 복사(PPT 붙여넣기)", "Ctrl+Shift+C", self.copy_figure),
                               ("그래프 템플릿 저장...", "Ctrl+Shift+T", self.save_template),
                               ("그래프 템플릿 불러오기...", "Ctrl+T", self.load_template),
+                              ("작업 저장(시료 목록·그래프 설정)...", "Ctrl+Alt+S", self.save_session),
+                              ("작업 열기...", "Ctrl+Alt+O", self.open_session),
                               ("체크한 시료 DB에 저장", "Ctrl+D", self.save_to_db),
                               ("DB 목록·태깅...", "Ctrl+L", self.db_dialog),
                               ("PSA 측정 불러오기(PSA 뷰어 목록)...", "Ctrl+Shift+P", self.psa_dialog),
@@ -726,6 +789,9 @@ class MainWindow(QMainWindow):
 
     def open_paths(self, paths: list[str], names: dict[str, str] | None = None):
         """names = {경로: 표시 이름} — DB에서 연 원본 사본(이름이 SHA256)에 시료 이름을 붙일 때."""
+        if len(paths) == 1 and Path(paths[0]).suffix.lower() == ".dlab":  # 작업 파일을 끌어다 놓거나 열기로 고름
+            self.open_session(paths[0])
+            return
         files = []
         for p in map(Path, paths):
             files += sorted(f for f in p.iterdir() if f.is_file()) if p.is_dir() else [p]
@@ -744,10 +810,11 @@ class MainWindow(QMainWindow):
                 errors.append(str(e))
                 continue
             if isinstance(data, list):  # 곡선 여럿(io/curve.py): AES 원소별·인장 시편별·XPS 스캔별
-                self.items += [{"kind": kind, "name": c.sample_name, "data": c} for c in data]
+                self.items += [{"kind": kind, "name": c.sample_name, "data": c, "src": str(f.absolute()), "part": n}
+                               for n, c in enumerate(data)]  # src·part: 작업 저장이 같은 곡선을 다시 찾을 때
                 continue
             item = {"kind": kind, "name": (names or {}).get(str(f)) or getattr(data, "sample_id", None)
-                    or data.sample_name, "data": data, "saved": str(f) in (names or {})}  # DB 에서 연 사본은 저장된 것
+                    or data.sample_name, "data": data, "src": str(f.absolute()), "saved": str(f) in (names or {})}  # DB 에서 연 사본은 저장된 것
             if kind == "XRD":
                 self.status.setText(f"XRD 해석 중: {f.name}")
                 QApplication.processEvents()
@@ -1123,6 +1190,11 @@ class MainWindow(QMainWindow):
         ref = p.get("ref")
         ref_xy = self.raw_xy(ref)[:2] if ref is not None and any(r is ref for r in self.items) else None
         return proc_an.apply(x, y, e, p, ref_xy)
+
+    def analyze_processed(self, it: dict) -> None:
+        """XRD 판정·피크를 처리한 데이터로 다시(xrdcheck) — 「그래프에만」 평활화는 빼고."""
+        x, y, _ = self.xy(it, calc=True)
+        it["xrd_proc"] = xrd_an.analyze(dataclasses.replace(it["data"], two_theta=x, counts=y))
 
     def _draw_vsm(self, fig, sel: list[dict], layout: str) -> tuple[list[dict], list]:
         off = self.offset.value()
