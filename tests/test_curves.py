@@ -549,3 +549,34 @@ def test_gui_xps_fit_processed(qtbot):
     assert np.max(np.abs(r["env"] - yp[k])) < 1.0  # 기준 빼고 잘린 데이터 위에 그대로
     it["proc"] = {"xmin": 540.0}  # 피팅 구간이 다 빠지면 곡선 없음
     assert w._levels(it, it["data"])["fit"]["regions"] == []
+
+
+def test_place_marks_no_overlap():
+    """Survey 피크 이름: 큰 피크 바로 옆 작은 피크도 이름·곡선·범례와 안 겹치고 축 안에 듦. 여러 시료의 같은 피크는 한 번만."""
+    from matplotlib.figure import Figure
+    from matplotlib.text import Text
+
+    from datalab.plot import figures
+
+    x = np.arange(1350.0, -10.5, -1.0)
+    y = 1e5 + 2e6 * np.exp(-((x - 368) / 2) ** 2) + 2e4 * np.exp(-((x - 347) / 2) ** 2)
+    marks = [(368.0, "Ag3d"), (347.0, "Ca2p"), (352.0, "Mg KLL")]
+    items = [("A", x, y, {"marks": marks}), ("B", x, y * 0.8, {"marks": [(368.5, "Ag3d5")]})]
+    for opt in ({}, {"ymax": 1e6}):
+        panels = figures.draw_xy(Figure(figsize=(6, 4), layout="constrained"), items, "BE", "I", logx=False, invert_x=True)
+        ax = panels[0]
+        figures.apply_axes(ax, opt)
+        figures.place_marks(panels)
+        ax.figure.draw_without_rendering()
+        ts = [t for t in ax.dl_marks if t.get_visible()]
+        assert [t.get_text() for t in ts] == (["Ca2p", "Mg KLL"] if opt else ["Ag3d", "Ca2p", "Mg KLL"])
+        bs = [Text.get_window_extent(t) for t in ts]
+        boxes = bs + [ax.get_legend().get_window_extent()]
+        assert not any(a.overlaps(b) for i, a in enumerate(boxes) for b in boxes[i + 1:])
+        for ln in ax.lines:
+            q = ax.transData.transform(ln.get_xydata())
+            q = np.vstack([q[:-1] * (1 - f) + q[1:] * f for f in np.linspace(0, 1, 9)])
+            assert not any(((q > b.min) & (q < b.max)).all(axis=1).any() for b in bs)
+        assert all(b.y1 <= ax.bbox.y1 for b in bs)
+        if opt:
+            assert ax.get_ylim()[1] == 1e6  # 사용자가 정한 Y 최대는 그대로

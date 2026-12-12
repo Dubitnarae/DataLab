@@ -940,6 +940,7 @@ class MainWindow(QMainWindow):
         self._sync_axes()
         for i, ax in enumerate(panels, 1):
             figures.apply_axes(ax, self.axes_for(i))
+        figures.place_marks(panels)
         figures.annotate(panels, self.notes)
         return fig, rows
 

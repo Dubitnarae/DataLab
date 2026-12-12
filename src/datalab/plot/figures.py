@@ -135,6 +135,7 @@ def apply_axes(ax, o: dict) -> None:
     """패널 하나에 편집 패널 값 적용: {x,y}{min,max,step,log,title}, y2title, legend. None·0·빈 문자열은 자동."""
     from matplotlib.ticker import MultipleLocator
 
+    ax.dl_ymax = o.get("ymax") is not None  # place_marks 가 Y 범위를 늘리지 않게
     for a in "xy":
         if o.get(f"{a}log"):
             getattr(ax, f"set_{a}scale")("log")
@@ -342,20 +343,144 @@ def _levels(ax, name, x, lv: dict) -> None:
 
 
 def _marks(ax, x, y, marks) -> None:
-    """XPS Survey 피크 이름: 그 위치 ±2 eV 안 꼭대기 위에 세로 글씨. 그래프 범위 밖 피크는 건너뜀."""
+    """XPS Survey 피크 이름: 그 위치 ±2 eV 안 꼭대기 위에 세로 글씨. 그래프 범위 밖 피크는 건너뜀.
+    겹치지 않는 자리는 축 범위·크기가 정해진 뒤 place_marks 가 잡음."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     if not x.size:
         return
+    ax.dl_marks = getattr(ax, "dl_marks", [])
     for be, name in marks:
-        near = np.abs(x - be) <= 2
-        if not (be == be and x.min() <= be <= x.max() and near.any()):  # be == be: NaN 거름
+        near = (np.abs(x - be) <= 2) & np.isfinite(y)
+        if not (x.min() <= be <= x.max() and near.any()):  # NaN 위치도 여기서 걸러짐
             continue
-        ax.annotate(name, (be, np.nanmax(y[near])), xytext=(0, 4), textcoords="offset points", rotation=90,
-                    ha="center", va="bottom", fontsize="small")
-    if not getattr(ax, "_mark_room", False):  # 글씨 자리(시료 여럿이어도 한 번만)
-        lo, hi = ax.get_ylim()
-        ax.set_ylim(lo, hi + 0.2 * (hi - lo))
-        ax._mark_room = True
+        t = ax.annotate(name, (be, y[near].max()), xytext=(0, 4), textcoords="offset points", rotation=90,
+                        ha="center", va="bottom", fontsize="small",
+                        arrowprops={"arrowstyle": "-", "lw": 0.6, "color": "0.45", "relpos": (0.5, 0), "shrinkA": 0,
+                                    "shrinkB": 1})
+        t.arrow_patch.set_visible(False)
+        t.set_in_layout(False)  # 글이 축 크기를 바꾸지 않게(자리 계산과 그림이 어긋남)
+        ax.dl_marks.append(t)
+
+
+def place_marks(panels: list) -> None:
+    """Survey 피크 이름을 곡선·다른 이름과 안 겹치는 가장 가까운 자리로(옮긴 글은 실선으로 피크와 이음).
+    apply_axes 뒤에 부름. 위가 모자라면 Y 범위를 늘림(그래프 편집에서 Y 최대를 정했으면 그대로)."""
+    todo = [p for p in panels if any(getattr(a, "dl_marks", None) for a in _siblings(p))]
+    if not todo:
+        return
+    fig = panels[0].figure
+    try:
+        for _ in range(6):  # Y 범위를 늘리면 화면 위치가 달라져 다시 잡음
+            fig.get_layout_engine().execute(fig)  # 축의 실제 크기 확정(전체를 그리는 것보다 빠름)
+            if not any([_place(p) for p in todo]):
+                break
+        for p in todo:
+            _free_legend(*p.dl_free)
+    except ValueError:  # 축 제목 수식 오류 — 화면 쪽(redraw)이 고쳐 다시 그림, 이름은 기본 자리
+        pass
+
+
+def _place(panel) -> bool:
+    """패널 하나의 이름 자리(픽셀 단위). Y 범위를 늘렸으면 True."""
+    from matplotlib.text import Text
+
+    sibs, box = _siblings(panel), panel.bbox
+    cols = np.arange(int(box.x0), int(box.x1) + 2)
+    top = np.full(cols.size, box.y0)  # 픽셀 열마다 곡선의 가장 높은 곳
+    for ln in (ln for a in sibs for ln in a.lines):
+        q = ln.get_transform().transform(np.column_stack([ln.get_xdata(orig=False), ln.get_ydata(orig=False)]))
+        q = q[np.isfinite(q).all(axis=1)]
+        if not len(q):
+            continue
+        q = q[np.argsort(q[:, 0], kind="stable")]
+        top = np.fmax(top, np.interp(cols, q[:, 0], q[:, 1], left=box.y0, right=box.y0))
+        k = np.round(q[:, 0]).astype(int) - cols[0]
+        ok = (k >= 0) & (k < cols.size)
+        np.maximum.at(top, k[ok], q[ok, 1])
+
+    pt = panel.figure.dpi / 72
+    gap = 3 * pt
+    marks = []
+    for a in sibs:
+        for t in getattr(a, "dl_marks", []):
+            px, py = a.transData.transform(t.xy)
+            inside = box.x0 <= px <= box.x1 and box.y0 <= py <= box.y1 + 1
+            t.set_visible(bool(inside))
+            if inside:
+                marks.append((py, px, t))
+    placed, lines = [], []  # 놓은 글 (x0, y0, x1, y1), 이은 선 위의 점들
+    names: list = []
+    ups = []  # (피크 높이, 피크에서 글 윗변까지)
+
+    def hits(pts, r):
+        return ((pts[:, 0] > r[0]) & (pts[:, 0] < r[2]) & (pts[:, 1] > r[1]) & (pts[:, 1] < r[3])).any()
+
+    for py, px, t in sorted(marks, key=lambda m: -m[0]):  # 높은 피크부터 제자리
+        be = t.xy[0]
+        name = t.get_text()
+        # 시료 여럿의 같은 피크는 한 번만(Cu2p·Cu2p3 처럼 적은 방식만 다른 것도)
+        if any(abs(b - be) <= 3 and (n.startswith(name) or name.startswith(n)) for n, b in names):
+            t.set_visible(False)
+            continue
+        names.append((name, be))
+        e = Text.get_window_extent(t)
+        w, h = e.width, e.height
+        best = None
+        for dx in sorted(np.arange(-48, 49) * w / 6, key=abs):
+            if best is not None and 1.2 * abs(dx) >= best[0]:  # 더 멀리 가도 나아질 수 없음
+                break
+            cx = px + dx
+            if cx - w / 2 < box.x0 or cx + w / 2 > box.x1:
+                continue
+            span = (cols >= cx - w / 2 - gap) & (cols <= cx + w / 2 + gap)
+            y0 = max(top[span].max(), py if abs(dx) < w else box.y0) + gap
+            for r in sorted(placed, key=lambda r: r[1]):  # 놓인 글과 겹치면 그 위로
+                if cx + w / 2 + gap > r[0] and cx - w / 2 - gap < r[2] and y0 < r[3] + gap and y0 + h + gap > r[1]:
+                    y0 = r[3] + gap
+            rect = (cx - w / 2, y0, cx + w / 2, y0 + h)
+            f = np.linspace(0, 1, 40)[:, None]
+            seg = np.array([[px, py + 1]]) * (1 - f) + np.array([[cx, y0]]) * f
+            over = top[np.clip(np.round(seg[:, 0]).astype(int) - cols[0], 0, cols.size - 1)]
+            moved = abs(dx) > 1 or y0 > py + 3 * gap
+            cost = abs(y0 - py - gap) + 1.2 * abs(dx)
+            if moved:  # 이은 선이 곡선·다른 글을 가로지르면 나쁜 자리
+                cost += w + 2000 * any(hits(seg, r) for r in placed) + 500 * bool((over[3:] > seg[3:, 1] + 2).any())
+            cost += 2000 * any(hits(s, rect) for s in lines)
+            cost += 1000 * bool(getattr(panel, "dl_ymax", False) and y0 + h > box.y1)
+            if best is None or cost < best[0]:
+                best = (cost, cx, y0, rect, seg, moved)
+        if best is None:  # 글이 축보다 넓음
+            continue
+        _, cx, y0, rect, seg, moved = best
+        t.xyann = ((cx - px) / pt, (y0 - py) / pt)
+        t.arrow_patch.set_visible(bool(moved))
+        placed.append(rect)
+        ups.append((py - box.y0, y0 + h + gap - py))
+        if moved:
+            lines.append(seg)
+    panel.dl_free = (sibs[-1].get_legend(), placed, cols, top)
+    # 피크 높이는 범위를 늘린 만큼 줄고 글 크기는 그대로: 높이 / k + 글 ≤ 축 높이 가 되는 가장 작은 k
+    k = max((u / max(box.height - d, 0.2 * box.height) for u, d in ups), default=0)
+    if k <= 1.001 or getattr(panel, "dl_ymax", False):
+        return False
+    for a in sibs:
+        a.set_ylim(top=a.transData.inverted().transform((box.x0, box.y0 + k * box.height))[1])
+    return True
+
+
+def _free_legend(leg, placed: list, cols, top) -> None:
+    """자동 위치 범례를 피크 이름·곡선을 가장 덜 가리는 곳으로(matplotlib 「best」는 글을 안 봄). 자리를 정한 범례는 그대로."""
+    if leg is None or leg._loc != 0:  # 0 = best
+        return
+
+    def cover(loc):
+        leg.set_loc(loc)
+        b = leg.get_window_extent()
+        names = sum(max(min(r[2], b.x1) - max(r[0], b.x0), 0) * max(min(r[3], b.y1) - max(r[1], b.y0), 0)
+                    for r in placed)  # 겹치는 넓이(여백만 살짝 닿은 것과 글을 덮은 것을 가림)
+        return names, int((top[(cols >= b.x0) & (cols <= b.x1)] > b.y0).sum())
+
+    leg.set_loc(min(("upper right", "upper left", "upper center", "center right", "center left", "center"), key=cover))
 
 
 def _fit(ax, fit: dict) -> None:
