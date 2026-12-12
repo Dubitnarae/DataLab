@@ -4,6 +4,7 @@
 그 아래 시편마다: 「"1 _ 1",」 한 줄, 「시간,하중,스트로크,신율계1」 머리줄, 단위 줄, 측정 줄(빈 값은 「-.----」).
 응력 = 하중 / 단면적(환봉 πd²/4), 변형률 = 스트로크 / 표점거리 — 신율계는 중간에 떼어 끝까지 없으므로 스트로크로 그림
 (기계 처짐이 들어가 장비 연신율보다 큼). 결과 값은 장비 값을 그대로 쓴다.
+곡선은 파단 직전까지만(끊어진 뒤 하중이 0으로 떨어지는 점은 뺌).
 """
 
 from __future__ import annotations
@@ -33,6 +34,21 @@ def is_utm(path: str | Path) -> bool:
     return "시험모드" in head and "시험종류" in head
 
 
+def fracture_end(load: np.ndarray) -> int:
+    """파단 직전까지의 점 수. 최대 하중 뒤 한 점 사이에 최대 하중의 30 % 넘게 떨어지면 파단, 그런 곳이 없으면 전부."""
+    if load.size < 2 or not np.isfinite(load).all() or load.max() <= 0:
+        return load.size
+    k = int(np.argmax(load))
+    d = -np.diff(load[k:]) / load[k]
+    if not d.size or d.max() <= 0.3:
+        return load.size
+    j = int(np.argmax(d))
+    for _ in range(3):  # 떨어지기 시작한 점(중간 값)이 먼저 찍혔으면 그 앞에서 끝냄
+        if j > 0 and d[j - 1] > 0.01:
+            j -= 1
+    return k + j + 1
+
+
 def read_utm(path: str | Path) -> list[Curve]:
     path = Path(path)
     rows = _rows(path)
@@ -60,6 +76,7 @@ def read_utm(path: str | Path) -> list[Curve]:
     for name, d in res.items():
         dia, gauge = num(d.get("직경")), num(d.get("표점거리"))
         c = np.array(curves.get(name) or [(np.nan, np.nan)])
+        c = c[:fracture_end(c[:, 0])]
         area = np.pi * dia * dia / 4
         row = {"직경 (mm)": dia, "표점거리 (mm)": gauge, "항복강도 0.2% (MPa)": num(d.get("항복강도")),
                "인장강도 (MPa)": num(d.get("인장강도")), "연신율 (%)": num(d.get("연신율")),

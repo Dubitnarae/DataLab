@@ -113,6 +113,15 @@ def _legend(ax, min_n: int = 1, rev: bool = False, **kw) -> None:
         sibs[-1].legend(h, lab, **kw)
 
 
+def short_names(names: list[str]) -> list[str]:
+    """범례용 이름: 모든 시료에 똑같이 붙은 앞부분(「파일 · 」)을 뗌. 시료가 하나면 그대로."""
+    parts = [n.split(" · ") for n in names]
+    k = 0
+    while len(names) > 1 and all(len(p) > k + 1 and p[k] == parts[0][k] for p in parts):
+        k += 1
+    return [" · ".join(p[k:]) for p in parts]
+
+
 def _plot(ax, name, x, y, kw: dict, k: int):
     """kw: 편집 패널의 선 모양(color·lw·marker). 빈 값은 프리셋 기본, 색은 시료 순서(C0, C1…)로 고정 — 오른쪽 Y축도 같은 순서.
     kw["err"]: Y 오차(배열)면 오차 막대(Origin Y Error)."""
@@ -152,6 +161,7 @@ def apply_axes(ax, o: dict) -> None:
             t.set_ylabel(o["y2title"])
             _hangul_math(t.yaxis.label)
     leg, rev = o.get("legend") or "자동", bool(o.get("legend_rev"))
+    ax.dl_legend = leg, rev
     if leg == "숨김":
         _legend(ax, min_n=10**9)
     elif leg == "그래프 밖 오른쪽":
@@ -160,6 +170,51 @@ def apply_axes(ax, o: dict) -> None:
         _legend(ax, rev=rev, loc=LEGEND_LOC[leg])
     elif rev:
         _legend(ax, min_n=2, rev=True)
+
+
+def _covers(panel, leg) -> bool:
+    """범례가 선이나 막대를 가리는지."""
+    b = leg.get_window_extent()
+    for a in _siblings(panel):
+        for ln in a.lines:
+            if ln.get_transform().transform_path(ln.get_path()).intersects_bbox(b, filled=False):
+                return True
+        if any(r.get_window_extent().overlaps(b) for r in a.patches):
+            return True
+    return False
+
+
+def fit_legends(panels: list) -> None:
+    """위치가 「자동」인 범례가 곡선·막대를 가리면 그래프 밖 오른쪽으로. 축보다 길거나 축 너비의 45 %보다 넓으면 그만큼 글씨를
+    줄임(그래프가 찌그러지지 않게). 넓지만 몇 줄 안 되는 범례는 안쪽 위에 자리를 만들어 둠(Y 최대를 안 정했을 때).
+    apply_axes 뒤에 부름. 오른쪽 Y축이 있으면 눈금과 겹쳐서 그대로 둠."""
+    fig = panels[0].figure if panels else None
+    legs = [(p, _siblings(p)[-1].get_legend()) for p in panels if getattr(p, "dl_legend", ("",))[0] == "자동"]
+    legs = [(p, g) for p, g in legs if g is not None and len(_siblings(p)) == 1]
+    if not legs:
+        return
+    for _, g in legs:
+        g.set_in_layout(False)  # 긴 범례가 축을 짓누르지 않은 크기로 잼
+    try:
+        fig.get_layout_engine().execute(fig)
+        moved = False
+        for p, g in legs:
+            b = g.get_window_extent()
+            if b.height <= p.bbox.height and b.width <= p.bbox.width and not _covers(p, g):
+                continue
+            moved = True
+            box = p.bbox
+            if 0.45 * box.width < b.width <= box.width and b.height < 0.3 * box.height and not p.dl_ymax:
+                k = box.height / (0.97 * box.height - b.height)  # 곡선을 범례 아래로
+                p.set_ylim(top=p.transData.inverted().transform((box.x0, box.y0 + k * box.height))[1])
+                g.set_loc("upper right")
+                continue
+            size = g.get_texts()[0].get_fontsize() * min(1, 0.98 * p.bbox.height / b.height, 0.45 * p.bbox.width / b.width)
+            _legend(p, rev=p.dl_legend[1], loc="upper left", bbox_to_anchor=(1.02, 1), borderaxespad=0, fontsize=size)
+        if moved:
+            place_marks(panels)  # 축이 좁아져 피크 이름 자리도 다시
+    except ValueError:  # 축 제목 수식 오류 — redraw 가 고쳐 다시 그림
+        pass
 
 
 def annotate(panels: list, notes: list[dict]) -> None:

@@ -86,10 +86,13 @@ def read_aes(path: str | Path) -> list[Curve]:
     conc = "intensity" not in path.stem.lower()  # 같은 블록 형식의 Intensity.csv 는 신호 세기(counts)
     u = "at.%" if conc else "counts"
     base = re.sub(r"\s*Concentration$", "", path.stem, flags=re.I)
+    names = [element(el) for el in blocks]
     out = []
     for el, a in blocks.items():
         x, y = a[:, 0], a[:, 1]
-        out.append(Curve(path, f"{base} · {el}", x, y, "Sputter time",
+        # O1.ls1 → O, 한 파일에 같은 원소가 둘이면(전이가 다름) 장비 표기 그대로
+        shown = element(el) if names.count(element(el)) == 1 else el
+        out.append(Curve(path, f"{base} · {shown}", x, y, "Sputter time",
                          "Concentration (at.%)" if conc else "Intensity (counts)", depth_summary(x, y, el, u),
                          {"element": el}))
     return out

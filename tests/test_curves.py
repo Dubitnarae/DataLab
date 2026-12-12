@@ -580,3 +580,53 @@ def test_place_marks_no_overlap():
         assert all(b.y1 <= ax.bbox.y1 for b in bs)
         if opt:
             assert ax.get_ylim()[1] == 1e6  # 사용자가 정한 Y 최대는 그대로
+
+
+def test_utm_fracture():
+    """파단 뒤 0으로 떨어지는 점은 빼고, 떨어지던 중간 점도 뺌. 파단이 없거나 조금씩 주는 곡선은 전부 남김."""
+    up, neck = np.linspace(0, 100, 50), np.linspace(99.9, 90, 20)
+    assert utm_io.fracture_end(np.r_[up, neck, 5, 0, -0.1]) == 70
+    assert utm_io.fracture_end(np.r_[up, neck, 70, 0, 0]) == 70
+    assert utm_io.fracture_end(np.r_[up, neck]) == 70 and utm_io.fracture_end(up) == 50
+    assert utm_io.fracture_end(np.array([np.nan])) == 1
+
+
+def test_aes_names(tmp_path):
+    assert [c.sample_name.split(" · ")[1] for c in load_any(aes_csv(tmp_path))[1]] == ["O", "Ni"]
+
+
+def test_short_names():
+    from datalab.plot import figures
+
+    assert figures.short_names(["f · 1_1", "f · 1_2"]) == ["1_1", "1_2"]
+    assert figures.short_names(["f · O1s", "g · O1s"]) == ["f · O1s", "g · O1s"]
+    assert figures.short_names(["f · O1s"]) == ["f · O1s"]  # 하나면 무슨 시료인지 남김
+    assert figures.short_names(["f", "f"]) == ["f", "f"]
+
+
+def test_legend_outside_when_covering():
+    """자동 범례: 곡선을 가리면 그래프 밖 오른쪽, 빈 곳이 있으면 안쪽 그대로, 위치를 정했으면 그대로."""
+    from matplotlib.figure import Figure
+
+    from datalab.plot import figures
+
+    x = np.linspace(0, 10, 200)
+    full = [(f"s{k}", x, 5 * np.sin(9 * x + k) + 5, {}) for k in range(14)]  # 빈 곳 없음, 축보다 긴 범례
+    empty = [(f"s{k}", x, 0.01 * k + x * 0 + (x > 9.9) * 100, {}) for k in range(2)]
+    long = [(f"아주 긴 파일 이름-261026-인장{k} · 열처리기검증_{k}", *it[1:]) for k, it in enumerate(full)]
+    for items, opt, outside in ((full, {}, True), (long, {}, True), (empty, {}, False), (full, {"legend": "왼쪽 위"}, False)):
+        ps = figures.draw_xy(Figure(figsize=(6, 4), layout="constrained"), items, "x", "y", logx=False)
+        figures.apply_axes(ps[0], opt)
+        figures.fit_legends(ps)
+        ps[0].figure.draw_without_rendering()
+        b = ps[0].get_legend().get_window_extent()
+        assert (b.x0 >= ps[0].bbox.x1) == outside
+        if outside:
+            assert ps[0].bbox.width > 0.4 * ps[0].figure.bbox.width and ps[0].bbox.height > 0.6 * ps[0].figure.bbox.height
+            assert b.x1 <= ps[0].figure.bbox.x1 + 1 and b.height <= ps[0].bbox.height + 1
+    wide = [("이름이 꽤 긴 시료 260131 HA1 600000X0018", *it[1:]) for it in full[:2]]  # 넓고 두 줄: 안쪽 위에 자리를 만듦
+    ps = figures.draw_xy(Figure(figsize=(6, 4), layout="constrained"), wide, "x", "y", logx=False)
+    figures.apply_axes(ps[0], {})
+    figures.fit_legends(ps)
+    ps[0].figure.draw_without_rendering()
+    assert ps[0].get_legend().get_window_extent().x1 <= ps[0].bbox.x1 and not figures._covers(ps[0], ps[0].get_legend())

@@ -941,20 +941,22 @@ class MainWindow(QMainWindow):
         for i, ax in enumerate(panels, 1):
             figures.apply_axes(ax, self.axes_for(i))
         figures.place_marks(panels)
+        figures.fit_legends(panels)
         figures.annotate(panels, self.notes)
         return fig, rows
 
     def _draw_curves(self, fig, sel: list[dict], layout: str) -> tuple[list[dict], list]:
         """io/curve.py 종류: 곡선 겹쳐 그리기(ICP 는 원소별 막대), 결과 표 = 파일에서 읽은 요약."""
         cs = [it["data"] for it in sel]
+        names = figures.short_names([it["name"] for it in sel])  # 범례만 — 목록·결과 표는 전체 이름
         if self.mode.currentText() == "ICP":
             cats = list(dict.fromkeys(e for c in cs for e in (c.bars or [])))
-            items = [(it["name"], np.array([dict(zip(c.bars, c.y)).get(e, np.nan) for e in cats]),
-                      it.get("style", {})) for it, c in zip(sel, cs)]
+            items = [(n, np.array([dict(zip(c.bars, c.y)).get(e, np.nan) for e in cats]),
+                      it.get("style", {})) for n, it, c in zip(names, sel, cs)]
             panels = figures.draw_bars(fig, items, cats, cs[0].ylabel if cs else "Content")
         else:
-            items = [(it["name"], *self.xy(it)[:2], {**it.get("style", {}), **self._levels(it, c)})
-                     for it, c in zip(sel, cs)]
+            items = [(n, *self.xy(it)[:2], {**it.get("style", {}), **self._levels(it, c)})
+                     for n, it, c in zip(names, sel, cs)]
             first = cs[0] if cs else None
             panels = figures.draw_xy(fig, items, first.xlabel if first else "", first.ylabel if first else "", layout,
                                      logx=bool(first and first.logx), invert_x=bool(first and first.invert_x),
