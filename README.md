@@ -33,6 +33,7 @@ VSM(M-H 루프)·XRD 결과를 해석하고 논문·PPT용 그래프를 그리�
 - XRD: .xrdml, .rasx, X'Pert csv, 2열 텍스트 — 판정·피크·결정립 크기는 [xrdcheck](https://github.com/Dubitnarae/xrd-amorph-checker) 결과를 그대로 보여 준다.
 - 그래프만 겹쳐 그리고 파일 속 값을 결과 표로 보여 주는 종류(DB 에는 넣지 않음 — 원본 파일이 곧 기록):
   - XPS: Thermo Avantage 내보내기 엑셀(.xlsx — 스캔마다 시료 하나, Peak Table 원자 %), 옛 .xls(Titles 시트의 survey·narrow 피크 표), 깊이 분포 「…_depth.xlsx」(원소별 at.% − 식각 깊이), 식각 단계별 스펙트럼 「…_depth_3D.xlsx」(단계를 색 띠로 겹침), Avantage 원본 .VGD(스캔 하나씩, counts/s 로 환산, 옆 .vgp 의 피팅 피크 표와 그래프에 성분·배경·envelope)·처리 문서 .vgp(그 시료 스캔 전부)
+    - 파일 메뉴 「XPS 시료 비교표...」: 엑셀·.vgp 를 여러 개 골라 원자 %(Survey 합계 100 %)와 성분 면적 비를 표·막대그래프·Excel 로 비교
   - AES: 깊이 분포 「… Concentration.csv」(원소마다 시료 하나, 산소는 산화층 반감 위치)
   - 인장: 만능재료시험기 CSV(시편마다 시료 하나, 응력-변형률 — 변형률은 스트로크 기준, 값은 장비 결과 + 시료별 평균 ± 표준편차)
   - PFA: Powder Flow Analyzer CSV(눈사태 에너지 추이, 장비 요약값)

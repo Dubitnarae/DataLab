@@ -172,9 +172,26 @@ class CompareDialog(QDialog):
         self.heads, self.rows = heads, rows
         self.setWindowTitle(f"결과 비교표 — 측정 {len(rows)}개")
         self.resize(1100, 500)
-        self.table = QTableWidget(len(rows), len(heads))
-        self.table.setHorizontalHeaderLabels(heads)
+        self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._fill(heads, rows)
+        save = QPushButton("Excel로 저장...")
+        save.clicked.connect(lambda: self.save_xlsx())
+        self.foot = QLabel("열 머리를 누르면 정렬합니다. Excel에는 DB 값 그대로(정렬 전 순서) 저장합니다.")
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.foot, 1)
+        bottom.addWidget(save)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.table)
+        lay.addLayout(bottom)
+
+    def _fill(self, heads: list[str], rows: list[list]):
+        self.table.setSortingEnabled(False)  # 채우는 중에 정렬되면 줄이 섞임
+        self.table.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        self.table.clear()
+        self.table.setRowCount(len(rows))
+        self.table.setColumnCount(len(heads))
+        self.table.setHorizontalHeaderLabels(heads)
         for r, row in enumerate(rows):
             for c, v in enumerate(row):
                 it = QTableWidgetItem()
@@ -185,14 +202,6 @@ class CompareDialog(QDialog):
                 self.table.setItem(r, c, it)
         self.table.setSortingEnabled(True)
         self.table.resizeColumnsToContents()
-        save = QPushButton("Excel로 저장...")
-        save.clicked.connect(lambda: self.save_xlsx())
-        bottom = QHBoxLayout()
-        bottom.addWidget(QLabel("열 머리를 누르면 정렬합니다. Excel에는 DB 값 그대로(정렬 전 순서) 저장합니다."), 1)
-        bottom.addWidget(save)
-        lay = QVBoxLayout(self)
-        lay.addWidget(self.table)
-        lay.addLayout(bottom)
 
     def save_xlsx(self, path: str | None = None) -> bool:
         if path is None:

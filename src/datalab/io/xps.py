@@ -207,6 +207,31 @@ def vgp_peaks(path: str | Path) -> list[dict]:
 _PEAK_ITEM = bytes.fromhex("5ae90d01e568d211851a006097c81436")  # 「Peaks/Contents」 CPeakItem 레코드 앞 GUID
 
 
+def vgp_table(path: str | Path) -> list[dict]:
+    """처리 문서 피크 표의 정량 값: name·n(스캔 점 수 − 1)·use(원자 % 에 넣는지, 이중선 약한 쪽은 0)·rsf·ke·area.
+    이름 뒤 [16: 점 수 − 1 u32, 36: use u8, 37: RSF f64, 54: 운동 에너지 f64, 78: 면적 f64(엑셀 Area (P) 와 같음)]."""
+    import olefile
+
+    with olefile.OleFileIO(str(path)) as f:
+        d = f.openstream("Peaks/Contents").read() if f.exists("Peaks/Contents") else b""
+    out = []
+    for r in d.split(_PEAK_ITEM)[1:]:
+        i = 8 + struct.unpack_from("<I", r, 4)[0] + 4
+        k = struct.unpack_from("<I", r, i)[0]
+        b = r[i + 4 + k:]
+        out.append({"name": r[i + 4:i + 4 + k].decode("utf-16-le").rstrip("\0"), "use": b[36],
+                    "n": struct.unpack_from("<I", b, 16)[0], "rsf": struct.unpack_from("<d", b, 37)[0],
+                    "ke": struct.unpack_from("<d", b, 54)[0], "area": struct.unpack_from("<d", b, 78)[0]})
+    return out
+
+
+def vgd_points(path: str | Path) -> int:
+    import olefile
+
+    with olefile.OleFileIO(str(path)) as f:
+        return struct.unpack_from("<I", f.openstream("VGSpaceAxes").read(), 26)[0]
+
+
 def _peak_table_names(d: bytes) -> list[tuple[str, float, float, int]]:
     """처리 문서 피크 표(「Peaks/Contents」)의 (이름, 운동 에너지, 높이, 그 피크가 있는 스캔의 점 수 − 1). 깨진 레코드는 건너뜀."""
     out = []

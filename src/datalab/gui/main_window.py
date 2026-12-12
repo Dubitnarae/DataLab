@@ -699,6 +699,7 @@ class MainWindow(QMainWindow):
                               ("체크한 시료 DB에 저장", "Ctrl+D", self.save_to_db),
                               ("DB 목록·태깅...", "Ctrl+L", self.db_dialog),
                               ("PSA 측정 불러오기(PSA 뷰어 목록)...", "Ctrl+Shift+P", self.psa_dialog),
+                              ("XPS 시료 비교표...", "Ctrl+Shift+B", self.xps_dialog),
                               ("XRD 열 고르기(2θ·강도) — 선택 시료 다시 읽기...", "Ctrl+Shift+X",
                                self.xrd_columns_dialog),
                               ("선택 시료 지우기", QKeySequence.StandardKey.Delete, self.remove_selected)):
@@ -1028,6 +1029,29 @@ class MainWindow(QMainWindow):
         dlg = PsaPick(self)
         if dlg.exec() and dlg.checked():
             self.add_psa(*map(psa_io.from_record, dlg.checked()))
+
+    def xps_dialog(self, paths: list[str] | None = None):
+        """고른 Avantage 엑셀·처리 문서들의 원자 %·성분 면적 비를 한 표와 막대그래프로."""
+        from datalab.analysis import xps as xps_an
+        from datalab.gui.xps_dialog import XpsDialog
+
+        if not isinstance(paths, list):  # 메뉴 triggered 는 bool 을 넘김
+            paths, _ = QFileDialog.getOpenFileNames(self, "비교할 XPS 파일 고르기(여러 개)", "",
+                                                    "XPS 엑셀·처리 문서 (*.xls *.xlsx *.vgp)")
+        if not paths:
+            return None
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            views, errors = xps_an.compare(paths)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if errors:
+            QMessageBox.warning(self, "비교표에 못 넣은 파일", "\n".join(errors[:20]))
+        if not views:
+            return None
+        self._xps_dlg = XpsDialog(self, views)
+        self._xps_dlg.show()
+        return self._xps_dlg
 
     def xrd_columns_dialog(self):
         """선택한 XRD 시료(글자 파일 .csv·.xy 등)를 2θ·강도 열을 직접 골라 다시 읽고 다시 해석한다."""
