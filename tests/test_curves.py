@@ -318,12 +318,13 @@ def test_gui_curves(qtbot, tmp_path):
     assert w.mode.currentText() == "인장"
     keys = [w.table.verticalHeaderItem(i).text() for i in range(w.table.rowCount())]
     assert "인장강도 (MPa)" in keys and "시료 평균 인장강도 (MPa)" in keys
-    assert w.save_to_db() == (0, 0)  # 이 종류들은 DB 에 넣지 않음
+    assert w.save_to_db() == (2, 0)  # 시편마다 측정 하나(file_db)
     w.open_paths([str(icp_xlsx(tmp_path))])
     ax = w.fig.axes[0]
     assert w.mode.currentText() == "ICP" and len(ax.patches) == 8 and ax.get_yscale() == "linear"  # 132~8423: 100배 안 됨
     w.open_paths([str(dm3_file(tmp_path, amorphous(), 0.035))])
     assert w.mode.currentText() == "TEM" and w.sem_tab.photos[-1]["path"].suffix == ".dm3"  # SEM 탭에도
+    assert w.save_to_db() == (0, 0)  # TEM 은 DB 에 넣지 않음
     for kind, f in (("AES", aes_csv(tmp_path)), ("PFA", pfa_csv(tmp_path))):
         w.open_paths([str(f)])
         assert w.mode.currentText() == kind and w.fig.axes[0].get_lines()

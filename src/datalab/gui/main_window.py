@@ -32,7 +32,8 @@ from datalab.plot import figures
 
 APP_TITLE = "DataLab"
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".dm3"}  # SEM 탭에서 엶(.dm3 은 그래프 탭 TEM 에도)
-NO_DB = {"PSA", *curve_io.KINDS}  # DB 에 저장하지 않는 종류(파일 하나에 측정이 여럿 — io/curve.py)
+FILE_DB = {"XPS", "ICP", "인장"}  # 사용자가 Ctrl+D 로 시킬 때만 DB 에 저장(닫을 때 묻지 않음 — 원본 파일이 곧 기록)
+NO_DB = {"PSA", *curve_io.KINDS}  # 닫을 때 DB 저장을 묻지 않는 종류. FILE_DB 말고는 DB 에 안 넣음
 OPEN_FILTER = ("데이터·SEM·TEM 사진·작업 (*.dlab *.csv *.txt *.dat *.xy *.xrdml *.rasx *.xlsx *.xls *.vgd *.vgp *.dm3 *.jpg *.jpeg *.png *.tif *.tiff *.bmp)"
                ";;모든 파일 (*)")
 TEMPLATE_DIR = Path.home() / "Documents" / "DataLab_Data" / "templates"  # CLAUDE.md: 사용자 데이터는 문서\DataLab_Data
@@ -787,8 +788,10 @@ class MainWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "파일 열기", "", OPEN_FILTER)
         self.open_paths(paths)
 
-    def open_paths(self, paths: list[str], names: dict[str, str] | None = None):
-        """names = {경로: 표시 이름} — DB에서 연 원본 사본(이름이 SHA256)에 시료 이름을 붙일 때."""
+    def open_paths(self, paths: list[str], names: dict[str, str] | None = None,
+                   parts: dict[str, tuple[str, dict]] | None = None):
+        """names = {경로: 표시 이름} — DB에서 연 원본 사본(이름이 SHA256)에 시료 이름을 붙일 때.
+        parts = {경로: (원래 파일 이름, {파일 안 번호 또는 None(전부): DB 시료})} — 파일 하나에 곡선이 여럿인 종류를 DB에서 열 때."""
         if len(paths) == 1 and Path(paths[0]).suffix.lower() == ".dlab":  # 작업 파일을 끌어다 놓거나 열기로 고름
             self.open_session(paths[0])
             return
@@ -810,8 +813,15 @@ class MainWindow(QMainWindow):
                 errors.append(str(e))
                 continue
             if isinstance(data, list):  # 곡선 여럿(io/curve.py): AES 원소별·인장 시편별·XPS 스캔별
-                self.items += [{"kind": kind, "name": c.sample_name, "data": c, "src": str(f.absolute()), "part": n}
-                               for n, c in enumerate(data)]  # src·part: 작업 저장이 같은 곡선을 다시 찾을 때
+                stem, want = (parts or {}).get(str(f), (f.stem, {}))
+                for n, c in enumerate(data):  # src·part: 작업 저장이 같은 곡선을 다시 찾을 때
+                    if want and None not in want and n not in want:
+                        continue
+                    it = {"kind": kind, "name": c.sample_name.replace(f.stem, stem), "data": c,
+                          "src": str(f.absolute()), "part": n}
+                    if want:
+                        it["db_sample"] = want.get(n, want.get(None))
+                    self.items.append(it)
                 continue
             item = {"kind": kind, "name": (names or {}).get(str(f)) or getattr(data, "sample_id", None)
                     or data.sample_name, "data": data, "src": str(f.absolute()), "saved": str(f) in (names or {})}  # DB 에서 연 사본은 저장된 것
@@ -840,6 +850,9 @@ class MainWindow(QMainWindow):
             items = None
         if items is None and self.main_tabs.currentWidget() is self.sem_tab:  # Ctrl+D
             return self.sem_tab.save_db(), 0
+        # 지금 종류가 파일 단위 종류(XPS·ICP·인장)면 따로
+        if items is None and self.mode.currentText() in FILE_DB:
+            return self._save_file_kinds(self.checked())
         # PSA 는 뺌: PSA 뷰어 library.json 이 PSA 의 DB 이고, .mea 하나에 기록이 여럿이라 원본 SHA 하나 = 측정 하나에 안 맞음
         sel = items if items is not None else \
             [it for it in self.checked() if not it.get("derived") and it["kind"] not in NO_DB]
@@ -873,9 +886,8 @@ class MainWindow(QMainWindow):
                     args[2] = it["name"]  # 화면에서 고친 표시 이름
                 _, is_new = store.add_measurement(*args)
                 it["saved"] = True
-                if it["kind"] == "STA":
-                    from datalab.analysis import link
-                    store.fill_sample(it["name"], *link.lot_stage(d.path, it["name"]))
+                from datalab.analysis import link
+                store.fill_sample(it["name"], *link.lot_stage(args[0], it["name"]))
                 new += is_new
                 upd += not is_new
             n_s, n_m = store.counts()
@@ -885,6 +897,25 @@ class MainWindow(QMainWindow):
         finally:
             store.close()
         self.status.setText(f"DB 저장: 새로 {new}개, 결과 갱신 {upd}개 (전체 시료 {n_s}개·측정 {n_m}개)")
+        return new, upd
+
+    def _save_file_kinds(self, sel: list[dict]) -> tuple[int, int]:
+        """XPS(파일 = 시료 하나, 원자 %)·ICP·인장(파일 안 시료·시편마다)을 DB 에. 돌려줌: (새로, 갱신)."""
+        from datalab import file_db
+
+        if not sel:
+            self.status.setText("DB에 저장할 시료를 체크하세요")
+            return 0, 0
+        store = db.Store(getattr(self, "db_root", db.DATA_DIR))
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            new, upd, errors = file_db.save(store, sel)
+        finally:
+            QApplication.restoreOverrideCursor()
+            store.close()
+        self.status.setText(f"DB 저장: 새로 {new}개, 결과 갱신 {upd}개 — 로트는 파일 > DB 목록에서 여러 개를 한 번에 붙일 수 있습니다")
+        if errors:
+            QMessageBox.warning(self, "DB에 저장하지 못한 것", "\n".join(errors[:20]))
         return new, upd
 
     def db_dialog(self):

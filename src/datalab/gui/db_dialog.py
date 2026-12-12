@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from datalab.gui import theme
@@ -30,7 +31,7 @@ class DbDialog(QDialog):
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._fill_samples)
         self.kind = QComboBox()
-        self.kind.addItems(["전체", "VSM", "XRD", "STA", "SEM"])
+        self.kind.addItems(["전체", "VSM", "XRD", "STA", "SEM", "LCR", "XPS", "ICP", "인장"])
         self.kind.currentTextChanged.connect(self._fill_samples)
         top = QHBoxLayout()
         top.addWidget(self.search, 1)
@@ -40,7 +41,7 @@ class DbDialog(QDialog):
         self.samples = QTableWidget(0, len(SAMPLE_COLS))
         self.samples.setHorizontalHeaderLabels([t for _, t in SAMPLE_COLS])
         self.samples.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.samples.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.samples.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.samples.horizontalHeader().setStretchLastSection(True)
         self.meas = QTableWidget(0, 4)
         self.meas.setHorizontalHeaderLabels(["종류", "원본 파일 이름", "측정일", "DB 저장일"])
@@ -58,7 +59,22 @@ class DbDialog(QDialog):
         cmp_btn = QPushButton("결과 비교표...")
         cmp_btn.setToolTip("지금 목록에 보이는 시료(검색·종류 적용)의 측정 결과를 한 표로 — 열 머리를 눌러 정렬, Excel 저장")
         cmp_btn.clicked.connect(self.compare)
-        self.info = theme.hint("칸을 더블클릭해 고치면 바로 저장됩니다. 측정을 고르지 않고 열면 그 시료 측정 전부를 엽니다.")
+        self.info = theme.hint("칸을 더블클릭해 고치면 바로 저장됩니다. Ctrl·Shift 로 여러 시료를 골라 로트를 한 번에 붙일 수 있습니다. "
+                               "측정을 고르지 않고 열면 고른 시료의 측정 전부를 엽니다.")
+        lot_btn = QPushButton("고른 시료 로트 지정...")
+        lot_btn.setToolTip("같은 시료(로트·실험)인데 이름이 다른 것들을 묶음 — 고른 줄 전부의 로트 칸에 같은 이름을 넣음")
+        lot_btn.clicked.connect(lambda: self.set_lot())
+        cand_btn = QPushButton("묶음 후보...")
+        cand_btn.setToolTip("로트가 빈 시료 중 이름이 같은데 분석 종류가 다른 것들을 보고 골라서 묶음")
+        cand_btn.clicked.connect(lambda: self.candidates())
+        lots_btn = QPushButton("로트 비교표...")
+        lots_btn.setToolTip("지금 목록의 시료를 로트마다 한 줄로 — VSM·XRD·SEM 등의 결과를 나란히(여럿이면 평균과 최소~최대)")
+        lots_btn.clicked.connect(lambda: self.compare_lots())
+        group = QHBoxLayout()
+        group.addWidget(lot_btn)
+        group.addWidget(cand_btn)
+        group.addWidget(lots_btn)
+        group.addStretch(1)
         bottom = QHBoxLayout()
         bottom.addWidget(self.info, 1)
         bak_btn = QPushButton("NAS로 백업...")
@@ -73,6 +89,7 @@ class DbDialog(QDialog):
         bottom.addWidget(open_btn)
         lay = QVBoxLayout(self)
         lay.addLayout(top)
+        lay.addLayout(group)
         lay.addWidget(split)
         lay.addLayout(bottom)
 
@@ -104,13 +121,52 @@ class DbDialog(QDialog):
         self.store.update_sample(it.data(Qt.ItemDataRole.UserRole), key, it.text())
         self.info.setText(f"저장함: {self.samples.item(it.row(), 0).text()} · {SAMPLE_COLS[it.column()][1]}")
 
-    def _sample_id(self) -> int | None:
-        rows = self.samples.selectionModel().selectedRows()
-        return self.samples.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole) if rows else None
+    def _picked(self) -> list[tuple[int, int, str]]:
+        """고른 시료들의 (줄, id, 이름)."""
+        rows = sorted(i.row() for i in self.samples.selectionModel().selectedRows())
+        return [(r, self.samples.item(r, 0).data(Qt.ItemDataRole.UserRole), self.samples.item(r, 0).text()) for r in rows]
+
+    def set_lot(self, lot: str | None = None) -> int:
+        """고른 시료들의 로트를 한 번에 바꿈. 돌려줌: 바꾼 시료 수."""
+        picked = self._picked()
+        if not picked:
+            return 0
+        col = [k for k, _ in SAMPLE_COLS].index("lot")
+        now = {self.samples.item(r, col).text() for r, *_ in picked} - {""}
+        if lot is None:
+            first = next(iter(now)) if len(now) == 1 else db.base_name(picked[0][2]) if not now else ""
+            lot, ok = QInputDialog.getText(self, "로트 지정", f"고른 시료 {len(picked)}개에 붙일 로트(묶음) 이름 — 비우면 로트를 지움"
+                                           + (f"\n지금 적힌 로트: {', '.join(sorted(now)[:5])}" if now else ""), text=first)
+            if not ok:
+                return 0
+        self.store.set_lot([i for _, i, _ in picked], lot)
+        self.samples.blockSignals(True)
+        for r, *_ in picked:
+            self.samples.item(r, col).setText(lot.strip())
+        self.samples.blockSignals(False)
+        self.info.setText(f"시료 {len(picked)}개의 로트: {lot.strip() or '지움'}")
+        return len(picked)
+
+    def candidates(self) -> "LotCandidates":
+        self._cand = LotCandidates(self)
+        self._cand.show()
+        return self._cand
+
+    def compare_lots(self) -> "CompareDialog | None":
+        kind = self.kind.currentText()
+        heads, rows = self.store.compare_lots(self._ids, None if kind == "전체" else kind)
+        if not rows:
+            self.info.setText("지금 목록에 로트가 적힌 시료가 없습니다 — 「고른 시료 로트 지정」이나 「묶음 후보」로 먼저 묶으세요.")
+            return None
+        self._lots = CompareDialog(self, heads, rows)
+        self._lots.setWindowTitle(f"로트 비교표 — 로트 {len(rows)}개")
+        self._lots.foot.setText("한 로트에 측정이 여럿이면 평균이고, 옆 「최소~최대」 열에 범위가 나옵니다. "
+                                "공정이 다른 시료도 같이 평균되니 처리 전·후는 로트 이름을 나누세요(예: DOE-1 전, DOE-1 후).")
+        self._lots.show()
+        return self._lots
 
     def _fill_meas(self):
-        sid = self._sample_id()
-        self._meas = self.store.measurements(sid) if sid is not None else []
+        self._meas = [{**m, "sample": n} for _, i, n in self._picked() for m in self.store.measurements(i)]
         self.meas.setRowCount(len(self._meas))
         for r, m in enumerate(self._meas):
             for c, key in enumerate(("kind", "file_name", "measured_at", "created_at")):
@@ -118,13 +174,15 @@ class DbDialog(QDialog):
         self.meas.resizeColumnsToContents()
 
     def open_selected(self) -> int:
-        """고른 측정(없으면 그 시료 전부)의 원본 사본을 본 창에 연다. 이름은 DB 시료 이름. 돌려줌: 연 파일 수."""
+        """고른 측정(없으면 그 시료 전부)의 원본 사본을 본 창에 연다. 이름은 DB 시료 이름. 돌려줌: 연 측정 수."""
         rows = sorted({i.row() for i in self.meas.selectedIndexes()}) or range(len(self._meas))
         ms = [self._meas[r] for r in rows]
         if not ms:
             return 0
-        name = self.samples.item(self.samples.selectionModel().selectedRows()[0].row(), 0).text()
-        self.main.open_paths([str(m["path"]) for m in ms], names={str(m["path"]): name for m in ms})
+        parts: dict[str, tuple[str, dict]] = {}  # 파일 하나에 시료가 여럿인 종류: 고른 번호만 열기
+        for m in ms:
+            parts.setdefault(str(m["path"]), (Path(m["file_name"]).stem, {}))[1][m["part"]] = m["sample"]
+        self.main.open_paths(list(parts), names={str(m["path"]): m["sample"] for m in ms}, parts=parts)
         return len(ms)
 
     def compare(self) -> "CompareDialog":
@@ -162,6 +220,50 @@ class DbDialog(QDialog):
         self.info.setText(f"병합: 새 시료 {r['samples']}개 · 새 측정 {r['measurements']}개 · "
                           f"이미 있던 측정 {r['skipped']}개 건너뜀")
         return r
+
+
+class LotCandidates(QDialog):
+    """이름이 같은데 분석 종류가 다른 시료 묶음 — 사용자가 보고 체크한 것만 로트로 묶는다."""
+
+    def __init__(self, parent: DbDialog):
+        super().__init__(parent)
+        self.db = parent
+        self.groups = parent.store.lot_candidates()
+        self.setWindowTitle(f"묶음 후보 — {len(self.groups)}개")
+        self.resize(1000, 600)
+        self.table = QTableWidget(len(self.groups), 4)
+        self.table.setHorizontalHeaderLabels(["묶기 · 로트 이름", "분석 종류", "시료 수", "묶일 시료(괄호 = 원본 폴더)"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for r, g in enumerate(self.groups):
+            first = QTableWidgetItem(g["name"])
+            first.setFlags(first.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            first.setCheckState(Qt.CheckState.Unchecked)
+            names = QTableWidgetItem(", ".join(g["samples"]))
+            names.setToolTip("\n".join(g["samples"]))
+            for c, it in enumerate((first, QTableWidgetItem(", ".join(g["kinds"])), QTableWidgetItem(str(len(g["ids"]))), names)):
+                self.table.setItem(r, c, it)
+        for c in range(3):
+            self.table.resizeColumnToContents(c)
+        go = theme.primary(QPushButton("체크한 것 묶기"))
+        go.clicked.connect(self.apply)
+        bottom = QHBoxLayout()
+        bottom.addWidget(theme.hint("이름만 같고 다른 시료일 수 있으니 폴더 날짜를 보고 같은 시료만 체크하세요. "
+                                    "잘못 묶으면 DB 목록에서 로트를 지우면 됩니다."), 1)
+        bottom.addWidget(go)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.table)
+        lay.addLayout(bottom)
+
+    def apply(self) -> int:
+        on = [g for r, g in enumerate(self.groups) if self.table.item(r, 0).checkState() == Qt.CheckState.Checked]
+        for g in on:
+            self.db.store.set_lot(g["ids"], g["name"])
+        if on:
+            self.db._fill_samples()
+            self.db.info.setText(f"묶음 {len(on)}개를 로트로 지정함")
+            self.accept()
+        return len(on)
 
 
 class CompareDialog(QDialog):

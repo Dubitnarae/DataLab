@@ -47,7 +47,8 @@ def _crc(it: dict) -> int:
 def dump(mw) -> dict:
     items = []
     for it in mw.items:
-        r = {k: it[k] for k in ("kind", "name", "checked", "saved", "style", "sta_ranges", "src", "part", "derived")
+        r = {k: it[k] for k in ("kind", "name", "checked", "saved", "style", "sta_ranges", "src", "part", "db_sample",
+                               "derived")
              if k in it}
         if it["kind"] == "PSA":
             r["record"] = it["data"].record
@@ -82,7 +83,7 @@ def _item(r: dict, opened: dict) -> dict:
     """저장한 한 줄 → 시료. 못 만들면 예외."""
     from datalab.gui.tabs import derived_data
 
-    it = {k: r[k] for k in ("kind", "name", "checked", "saved", "style", "src", "part", "derived") if k in r}
+    it = {k: r[k] for k in ("kind", "name", "checked", "saved", "style", "src", "part", "db_sample", "derived") if k in r}
     if "sta_ranges" in r:
         it["sta_ranges"] = [tuple(v) for v in r["sta_ranges"]]
     if r["kind"] == "PSA":

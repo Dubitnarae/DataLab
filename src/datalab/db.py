@@ -66,6 +66,11 @@ def _copy_verified(src: Path, dest: Path, digest: str):
     tmp.replace(dest)
 
 
+def base_name(sample: str) -> str:
+    """시료 이름에서 자동 저장이 붙인 「 (폴더)」 꼬리를 뗀 것."""
+    return sample.split(" (")[0].strip()
+
+
 class Store:
     def __init__(self, root: str | Path = DATA_DIR):
         self.root = Path(root)
@@ -79,20 +84,24 @@ class Store:
 
     def add_measurement(self, path: str | Path, kind: str, sample: str, results: dict[str, tuple],
                         analysis_version: str, measured_at: str | None = None, instrument: str | None = None,
-                        meta: dict | None = None) -> tuple[int, bool]:
+                        meta: dict | None = None, part: int | None = None) -> tuple[int, bool]:
         """원본을 복사하고 측정·결과를 기록한다. results = {key: (value, unit)}.
+
+        part: 파일 하나에 시료가 여럿일 때(ICP·인장) 파일 안 번호 — file_sha256 칸에 「SHA#번호」로 적어 측정을 나눈다.
 
         같은 원본(SHA256)이 이미 있으면 측정은 그대로 두고 결과(와 meta 를 줬으면 meta)만 새 값으로 바꾼다. 돌려줌: (측정 id, 새로 넣었나).
         """
         path = Path(path)
         digest = sha256(path)
         _copy_verified(path, self.root / "originals" / f"{digest}{path.suffix.lower()}", digest)
+        if part is not None:
+            digest = f"{digest}#{part}"
         with self.con:
-            self.con.execute("INSERT OR IGNORE INTO samples (name, created_at) VALUES (?, ?)", (sample, _now()))
-            sid = self.con.execute("SELECT id FROM samples WHERE name = ?", (sample,)).fetchone()[0]
             row = self.con.execute("SELECT id FROM measurements WHERE file_sha256 = ?", (digest,)).fetchone()
             new = row is None
             if new:
+                self.con.execute("INSERT OR IGNORE INTO samples (name, created_at) VALUES (?, ?)", (sample, _now()))
+                sid = self.con.execute("SELECT id FROM samples WHERE name = ?", (sample,)).fetchone()[0]
                 mid = self.con.execute(
                     "INSERT INTO measurements (sample_id, kind, file_sha256, file_name, measured_at, instrument,"
                     " raw_meta_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -108,6 +117,10 @@ class Store:
                 "INSERT INTO results (measurement_id, key, value, unit, analysis_version) VALUES (?, ?, ?, ?, ?)",
                 [(mid, k, v, u, analysis_version) for k, (v, u) in results.items() if v is not None])
         return mid, new
+
+    def _original(self, root: Path, sha: str, file_name: str) -> Path:
+        """원본 사본 경로(「SHA#번호」의 번호는 뗌)."""
+        return root / "originals" / f"{sha.split('#')[0]}{Path(file_name).suffix.lower()}"
 
     def up_to_date(self, digest: str, analysis_version: str) -> bool:
         """같은 원본(SHA256)이 있고 다시 잴 필요가 없는가: 지금 해석 버전이거나 손으로 고친 것."""
@@ -142,7 +155,7 @@ class Store:
             " JOIN samples s ON s.id = m.sample_id WHERE m.kind = 'SEM' AND (? IS NULL OR m.file_sha256 = ?)"
             " ORDER BY s.name, m.file_name", (digest, digest)).fetchall()
         return [{"sha": sha, "sample": s, "file_name": f, "meta": json.loads(meta),
-                 "path": self.root / "originals" / f"{sha}{Path(f).suffix.lower()}"} for sha, s, f, meta in rows]
+                 "path": self._original(self.root, sha, f)} for sha, s, f, meta in rows]
 
     def fill_sample(self, name: str, lot: str, process: str):
         """시료의 빈 로트·공정 칸만 채운다(사용자가 적은 값은 그대로)."""
@@ -210,11 +223,82 @@ class Store:
                 raise ValueError(field)
 
     def measurements(self, sample_id: int) -> list[dict]:
-        """시료의 측정 목록: id·kind·file_name·measured_at·created_at·path(원본 사본)."""
-        rows = self.con.execute("SELECT id, kind, file_name, measured_at, created_at, file_sha256 FROM measurements"
-                                " WHERE sample_id = ? ORDER BY created_at, id", (sample_id,)).fetchall()
+        """시료의 측정 목록: id·kind·file_name·measured_at·created_at·path(원본 사본)·part(파일 안 번호 또는 None)."""
+        rows = self.con.execute("SELECT id, kind, file_name, measured_at, created_at, file_sha256,"
+                                " CASE WHEN kind = 'XPS' THEN json_extract(raw_meta_json, '$.source_path') END"
+                                " FROM measurements WHERE sample_id = ? ORDER BY created_at, id", (sample_id,)).fetchall()
         return [{"id": i, "kind": k, "file_name": f, "measured_at": ma, "created_at": c,
-                 "path": self.root / "originals" / f"{sha}{Path(f).suffix.lower()}"} for i, k, f, ma, c, sha in rows]
+                 "part": int(sha.split("#")[1]) if "#" in sha else None,
+                 # 처리 문서(.vgp)는 옆 「….DATA」 폴더가 있어야 열려 사본 말고 원래 자리에서
+                 "path": Path(src) if src and f.lower().endswith(".vgp") else self._original(self.root, sha, f)}
+                for i, k, f, ma, c, sha, src in rows]
+
+    def set_lot(self, sample_ids: list[int], lot: str):
+        """여러 시료의 로트(묶음 이름)를 한 번에. 빈 글이면 지움."""
+        with self.con:
+            self.con.executemany("UPDATE samples SET lot = ? WHERE id = ?", [(lot.strip() or None, i) for i in sample_ids])
+
+    def lot_candidates(self) -> list[dict]:
+        """로트가 빈 시료 중 「 (폴더)」를 뗀 이름이 같고 측정 종류가 둘 이상인 묶음: name·kinds·ids·samples(시료 이름).
+        이름만 같고 다른 시료일 수 있어 묶을지는 사용자가 정한다. 「#1」「A1」처럼 짧은 이름은 우연이 많아 뺌."""
+        groups: dict[str, dict] = {}
+        for i, name, kind in self.con.execute(
+                "SELECT s.id, s.name, m.kind FROM samples s JOIN measurements m ON m.sample_id = s.id"
+                " WHERE s.lot IS NULL GROUP BY s.id, m.kind ORDER BY s.name"):
+            b = base_name(name)
+            if len(b) < 4 or not any(c.isalpha() for c in b) or not any(c.isdigit() for c in b):
+                continue
+            g = groups.setdefault(b.casefold(), {"name": b, "kinds": [], "samples": {}})
+            g["samples"][i] = name
+            if kind not in g["kinds"]:
+                g["kinds"].append(kind)
+        return [{**g, "ids": list(g["samples"]), "samples": list(g["samples"].values())}
+                for g in groups.values() if len(g["kinds"]) > 1]
+
+    def compare_lots(self, sample_ids: list[int], kind: str | None = None) -> tuple[list[str], list[list]]:
+        """로트 비교표: 로트마다 한 줄, 열 = 「종류 결과」. 측정이 여럿이면 숫자는 평균(옆 열에 최소~최대),
+        글은 서로 다른 값을 이어 붙임(3개까지). 로트가 빈 시료는 뺀다."""
+        heads, rows = self.compare(sample_ids, kind)
+        lots: dict[str, dict] = {}
+        cols: dict[tuple[str, str], bool] = {}  # (종류, 결과 이름) → 값이 여럿인 로트가 있나
+        for r in rows:
+            lot, k = r[3], r[5]
+            if not lot:
+                continue
+            g = lots.setdefault(lot, {"samples": set(), "n": {}, "vals": {}})
+            g["samples"].add(r[0])
+            g["n"][k] = g["n"].get(k, 0) + 1
+            for h, v in zip(heads[10:], r[10:]):  # 앞 10열은 시료·파일 정보
+                if v is not None and v != "":
+                    g["vals"].setdefault((k, h), []).append(v)
+                    cols.setdefault((k, h), False)
+        num = lambda vs: all(isinstance(v, (int, float)) for v in vs)  # noqa: E731
+        for g in lots.values():
+            for c, vs in g["vals"].items():
+                cols[c] |= num(vs) and min(vs) != max(vs)
+        n_cols = {k: sum(q == k for q, _ in cols) for k, _ in cols}
+        kinds = sorted(n_cols, key=lambda k: (n_cols[k], k))  # 열이 많은 종류(SEM)를 뒤로
+        order = sorted(cols, key=lambda c: kinds.index(c[0]))  # 종류끼리 모으고 그 안은 처음 나온 순서
+        out_h = ["로트", "시료 수"] + [f"{k} 측정 수" for k in kinds]
+        for k, h in order:
+            out_h += [f"{k} {h}"] + ([f"{k} {h} 최소~최대"] if cols[k, h] else [])
+        out = []
+        for lot in sorted(lots, key=lambda q: (-len(lots[q]["n"]), q)):  # 여러 종류가 묶인 로트 먼저
+            g = lots[lot]
+            row = [lot, len(g["samples"])] + [g["n"].get(k) for k in kinds]
+            for c in order:
+                vs = g["vals"].get(c)
+                if vs and num(vs):
+                    row.append(sum(vs) / len(vs) if len(vs) > 1 else vs[0])
+                    rng = f"{min(vs):.5g}~{max(vs):.5g}" if min(vs) != max(vs) else None
+                else:
+                    u = list(dict.fromkeys(map(str, vs or [])))
+                    row.append((", ".join(u[:3]) + (f" 외 {len(u) - 3}" if len(u) > 3 else "")) or None)
+                    rng = None
+                if cols[c]:
+                    row.append(rng)
+            out.append(row)
+        return out_h, out
 
     def compare(self, sample_ids: list[int], kind: str | None = None) -> tuple[list[str], list[list]]:
         """결과 비교표: 측정 한 줄씩(시료 이름순). 앞 열은 시료 정보, 뒤 열은 결과 'key (단위)'(처음 나온 순서).
@@ -309,10 +393,10 @@ class Store:
         have = {r[0] for r in self.con.execute("SELECT file_sha256 FROM measurements")}
         new = [m for m in meas if m[3] not in have]
         for m in new:  # 원본부터 — 없으면 DB를 건드리기 전에 멈춤
-            name = f"{m[3]}{Path(m[4]).suffix.lower()}"
-            if not (src.parent / "originals" / name).exists() and not (self.root / "originals" / name).exists():
-                raise OSError(f"백업에 원본 사본이 없습니다: {m[4]} ({name})")
-            _copy_verified(src.parent / "originals" / name, self.root / "originals" / name, m[3])
+            there, here = self._original(src.parent, m[3], m[4]), self._original(self.root, m[3], m[4])
+            if not there.exists() and not here.exists():
+                raise OSError(f"백업에 원본 사본이 없습니다: {m[4]} ({here.name})")
+            _copy_verified(there, here, m[3].split("#")[0])
         name_of = {sid: n for sid, n, *_ in samples}
         n_before = self.counts()[0]
         with self.con:
