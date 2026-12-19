@@ -255,6 +255,7 @@ class MainWindow(QMainWindow):
         self.status = QLabel()
         self.statusBar().addWidget(self.status, 1)
         # 맨 위 탭(LCR Logger 와 같은 구성): 그래프 | Origin 해석 메뉴에 해당하는 탭들
+        from datalab.gui.alloy_tab import AlloyTab
         from datalab.gui.sem_tab import SemTab
         from datalab.gui.tabs import PeakFitTab, ProcessTab, SatFitTab, SheetTab
 
@@ -262,10 +263,10 @@ class MainWindow(QMainWindow):
         self.main_tabs.setObjectName("mainTabs")
         self.process_tab, self.peak_tab = ProcessTab(self), PeakFitTab(self)
         self.sat_tab, self.sheet_tab = SatFitTab(self), SheetTab(self)
-        self.sem_tab = SemTab(self)
+        self.sem_tab, self.alloy_tab = SemTab(self), AlloyTab(self)
         split.setContentsMargins(16, 12, 16, 8)  # 카드가 창 끝에 붙지 않게(다른 탭은 tabs._layout 에서 같은 여백)
         for tab, title in ((split, "그래프"), (self.sem_tab, "SEM"), (self.process_tab, "데이터 처리"), (self.peak_tab, "피크 피팅"),
-                           (self.sat_tab, "자기 포화 피팅"), (self.sheet_tab, "워크시트")):
+                           (self.sat_tab, "자기 포화 피팅"), (self.sheet_tab, "워크시트"), (self.alloy_tab, "합금 조성")):
             self.main_tabs.addTab(tab, title)
         self.main_tabs.currentChanged.connect(lambda i: getattr(self.main_tabs.widget(i), "refresh", lambda: None)())
         self.setCentralWidget(self.main_tabs)
