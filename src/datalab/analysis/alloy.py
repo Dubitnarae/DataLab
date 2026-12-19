@@ -99,6 +99,25 @@ def indicators(at: dict) -> dict:
     return {"dH": dh, "dS": ds, "delta": delta, "omega": omega}
 
 
+def on_map(base: dict, x: str, y: str, rest: str, vx: float, vy: float) -> dict | None:
+    """기준 조성(at%)에서 x·y 원소만 vx·vy 로 바꾸고 rest 원소로 합계 100 을 맞춘 조성. 100 을 넘으면 None."""
+    at = {**base, x: vx, y: vy, rest: 0.0}
+    at[rest] = 100 - sum(at.values())
+    if at[rest] < -1e-9:
+        return None
+    at[rest] = max(at[rest], 0.0)
+    return at
+
+
+def color_map(base: dict, x: str, y: str, rest: str, xs, ys, key: str) -> list[list[float]]:
+    """조성 범위의 지표 key 값 [y 줄][x 칸]. 만들 수 없는 조성·계산할 수 없는 값은 nan."""
+    def value(vx, vy):
+        at = on_map(base, x, y, rest, vx, vy)
+        v = None if at is None else indicators(at)[key]
+        return math.nan if v is None else v
+    return [[value(vx, vy) for vx in xs] for vy in ys]
+
+
 def text_of(amounts: dict) -> str:
     """{'Fe': 78, 'B': 22} → 'Fe78 B22'(소수 둘째 자리까지)."""
     return " ".join(f"{e}{round(v, 2):g}" for e, v in amounts.items())

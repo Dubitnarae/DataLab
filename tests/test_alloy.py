@@ -67,3 +67,56 @@ def test_tab(qtbot):
     w.remove_selected = lambda: pytest.fail("글 칸의 Delete 가 시료를 지움")
     qtbot.keyClick(t.edit, Qt.Key.Key_Delete)
     assert t.edit.toPlainText().startswith("e78")
+
+
+def test_color_map():
+    base = alloy.parse("Fe73.5Si13.5B9Nb3Cu1")[0]
+    at = alloy.on_map(base, "Si", "B", "Fe", 10, 12)
+    assert at == pytest.approx({"Fe": 74, "Si": 10, "B": 12, "Nb": 3, "Cu": 1})  # Nb·Cu 는 고정
+    z = alloy.color_map(base, "Si", "B", "Fe", [10, 13.5, 90], [9, 12], "dH")
+    assert z[1][0] == pytest.approx(alloy.indicators(at)["dH"])  # [세로][가로]
+    assert z[0][1] == pytest.approx(alloy.indicators(base)["dH"])
+    assert math.isnan(z[0][2])  # 합계가 100 을 넘음
+    assert alloy.on_map({"Fe": 78, "Si": 9, "B": 13}, "Si", "B", "Fe", 40, 60)["Fe"] == 0  # 딱 100 은 됨
+
+
+def test_map_panel(qtbot):
+    from datalab.gui.alloy_tab import AlloyTab
+
+    t = AlloyTab(None)
+    qtbot.addWidget(t)
+    m = t.map
+    names = lambda: [c.currentText() for c in m.axes]
+    omega = lambda: m.key.model().item(3).isEnabled()
+    assert names() == ["B", "Si", "Fe"] and [s.value() for s in m.spins] == [3, 23, 0, 19]
+    m.draw()
+    ax = m.canvas.figure.axes[0]
+    assert ax.get_xlabel() == "B (at.%)" and "Fe78 Si9 B13 → ΔHmix -21.03" == ax.format_coord(13, 9)
+    assert ax.format_coord(60, 60) == ""
+    px, py = ax.transData.transform((13, 9))
+    from matplotlib.backend_bases import MouseEvent
+    m.canvas.callbacks.process("motion_notify_event", MouseEvent("motion_notify_event", m.canvas, px, py))
+    assert "ΔHmix -21.0" in m.where.text()
+    m.axes[0].setCurrentText("Si")  # 세로에서 쓰던 원소 → 맞바꿈
+    assert names() == ["Si", "B", "Fe"] and [s.value() for s in m.spins] == [0, 19, 3, 23]
+    m.key.setCurrentIndex(3)
+    m.base.setCurrentIndex(2)  # P·C 가 든 조성은 Ω 못 고름
+    assert not omega() and m.key.currentIndex() == 0
+    m.base.setCurrentIndex(1)
+    assert omega()
+    m.draw()
+    assert "고정" in m.canvas.figure.axes[0].get_title()
+    m.spins[0].setValue(50)
+    m.draw()
+    assert "최소" in m.hint.text()
+    for s, v in zip(m.spins, (60, 70, 60, 70)):
+        s.setValue(v)
+    m.draw()
+    assert "100" in m.hint.text() and not m.canvas.figure.axes
+    t.edit.setPlainText("CoCrFeMnNi\nFe80B20")  # 원소 2개는 지도를 못 그림
+    assert m.base.count() == 1 and set(names()) <= {"Co", "Cr", "Fe", "Mn", "Ni"}
+    m.key.setCurrentIndex(3)
+    m.draw()
+    t.edit.setPlainText("")
+    m.draw()
+    assert "3개 이상" in m.hint.text()

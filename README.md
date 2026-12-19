@@ -20,7 +20,7 @@ VSM(M-H 루프)·XRD 결과를 해석하고 논문·PPT용 그래프를 그리�
    - **피크 피팅**: Gauss·Lorentz·pseudo-Voigt·Pearson VII 여러 개 + 바탕선, 중심·반치폭·넓이 ± 오차, 잔차
    - **자기 포화 피팅**(VSM): 랑주뱅 함수, 포화 접근 법칙
    - **워크시트**: 데이터 표 보기·복사·CSV, 식(예: `y / 0.0123`)으로 새 시료 만들기
-   - **합금 조성**: 조성식(at% `Fe78Si9B13`, wt% `Fe-18Cr-8Ni`)을 여러 줄 적어 비정질 형성 지표 ΔHmix·ΔSmix·δ·Ω 비교. 참고용이며 냉각 속도·입도·산소는 반영하지 않음. 원소 자료는 [matminer](https://github.com/hackingmaterials/matminer)(BSD-3, `src/datalab/data/LICENSE.matminer.txt`)
+   - **합금 조성**: 조성식(at% `Fe78Si9B13`, wt% `Fe-18Cr-8Ni`)을 여러 줄 적어 비정질 형성 지표 ΔHmix·ΔSmix·δ·Ω 비교, 원소 2개의 양을 바꿔 가며 지표를 색 지도로 표시. 참고용이며 냉각 속도·입도·산소는 반영하지 않음. 원소 자료는 [matminer](https://github.com/hackingmaterials/matminer)(BSD-3, `src/datalab/data/LICENSE.matminer.txt`)
 9. **파일 › 체크한 시료 DB에 저장**(Ctrl+D) → **DB 목록·태깅**(Ctrl+L): 시료 검색·태그, 결과 비교표·Excel, NAS 백업·병합.
 10. **SEM 탭**: 사진·폴더를 열면(창에 끌어 놓아도 됨) 눈금을 읽고 입자를 자동으로 재서 윤곽을 겹쳐 보여 준다.
     - 파랑 정상, 보라 찌그러짐, 주황 겹침(형상 통계 제외), 빨강 위성. 사진에서 입자를 누르면 표에서 골라진다
