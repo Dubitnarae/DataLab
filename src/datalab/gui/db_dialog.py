@@ -6,11 +6,11 @@ import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog,
+                               QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout)
 
 from datalab.gui import theme
-from datalab import db
+from datalab import composition_sheet, db
 
 SAMPLE_COLS = (("name", "시료"), ("composition", "조성"), ("process", "공정"), ("lot", "로트"),
                ("memo", "메모"), ("tags", "태그(쉼표로 구분)"), ("n", "측정 수"))
@@ -74,6 +74,10 @@ class DbDialog(QDialog):
         group.addWidget(lot_btn)
         group.addWidget(cand_btn)
         group.addWidget(lots_btn)
+        comp_btn = QPushButton("조성표 가져오기...")
+        comp_btn.setToolTip("조성표_입력.xlsx 에 적은 조성을 시료의 조성 칸에 — 바뀔 내용을 먼저 보여 주고, 넣기 전에 DB 를 백업")
+        comp_btn.clicked.connect(lambda: self.import_compositions())
+        group.addWidget(comp_btn)
         group.addStretch(1)
         bottom = QHBoxLayout()
         bottom.addWidget(self.info, 1)
@@ -151,6 +155,20 @@ class DbDialog(QDialog):
         self._cand = LotCandidates(self)
         self._cand.show()
         return self._cand
+
+    def import_compositions(self, path: str | None = None) -> "CompositionImport | None":
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "조성표 고르기", str(self.store.root / "조성표_입력.xlsx"), "Excel (*.xlsx)")
+            if not path:
+                return None
+        try:
+            found = composition_sheet.read(path, self.store.samples())
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "조성표를 읽지 못함", str(e))
+            return None
+        self._comp = CompositionImport(self, *found)
+        self._comp.show()
+        return self._comp
 
     def compare_lots(self) -> "CompareDialog | None":
         kind = self.kind.currentText()
@@ -263,6 +281,63 @@ class LotCandidates(QDialog):
             self.db._fill_samples()
             self.db.info.setText(f"묶음 {len(on)}개를 로트로 지정함")
             self.accept()
+        return len(on)
+
+
+class CompositionImport(QDialog):
+    """조성표에서 읽은 것 미리 보기 — 체크한 줄만 시료의 조성 칸에 넣는다."""
+
+    def __init__(self, parent: DbDialog, changes: list[dict], problems: list[str], same: int):
+        super().__init__(parent)
+        self.db, self.changes = parent, changes
+        self.setWindowTitle(f"조성표 가져오기 — 바뀔 시료 {len(changes)}개")
+        self.resize(1000, 600)
+        self.table = QTableWidget(len(changes), 5)
+        self.table.setHorizontalHeaderLabels(["넣기 · 시료", "지금 조성", "넣을 조성", "적은 곳", "확인할 것"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for r, c in enumerate(changes):
+            for n, key in enumerate(("name", "old", "new", "source", "note")):
+                self.table.setItem(r, n, QTableWidgetItem(c[key]))
+            first = self.table.item(r, 0)
+            first.setFlags(first.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            first.setCheckState(Qt.CheckState.Unchecked if c["note"] else Qt.CheckState.Checked)
+        self.table.resizeColumnsToContents()
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.table, 3)
+        if problems:
+            lay.addWidget(QLabel(f"넣지 못하는 것 {len(problems)}개"))
+            self.problems = QPlainTextEdit("\n".join(problems), readOnly=True)
+            lay.addWidget(self.problems, 1)
+        text = "체크한 줄만 넣습니다. 「확인할 것」이 있는 줄은 체크를 빼 두었으니 보고 맞으면 체크하세요."
+        if not changes:
+            text = "새로 넣을 조성이 없습니다. 조성표의 노란 칸에 적고 저장했는지 확인하세요."
+        if same:
+            text += f" 이미 같은 조성인 시료 {same}개는 뺐습니다."
+        go = theme.primary(QPushButton("체크한 것 넣기"))
+        go.setEnabled(bool(changes))
+        go.clicked.connect(self.apply)
+        bottom = QHBoxLayout()
+        bottom.addWidget(theme.hint(text), 1)
+        bottom.addWidget(go)
+        lay.addLayout(bottom)
+
+    def apply(self) -> int:
+        on = {c["id"]: c["new"] for r, c in enumerate(self.changes)
+              if self.table.item(r, 0).checkState() == Qt.CheckState.Checked}
+        if not on:
+            return 0
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)  # DB 가 1 GB 를 넘어 백업에 몇 초
+        try:
+            bak = self.db.store.set_compositions(on)
+        except (OSError, sqlite3.Error) as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "조성을 넣지 못함", f"{e}\n\nDB는 바뀌지 않았습니다.")
+            return 0
+        QApplication.restoreOverrideCursor()
+        self.db._fill_samples()
+        self.db.info.setText(f"시료 {len(on)}개에 조성을 넣음. 넣기 전 DB 백업: {bak}")
+        self.accept()
         return len(on)
 
 

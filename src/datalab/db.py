@@ -238,6 +238,28 @@ class Store:
         with self.con:
             self.con.executemany("UPDATE samples SET lot = ? WHERE id = ?", [(lot.strip() or None, i) for i in sample_ids])
 
+    def set_compositions(self, comps: dict[int, str]) -> Path:
+        """시료 {id: 조성}을 한꺼번에. 먼저 DB 만 「DB백업」 폴더에 떠 두고, 백업이 안 되면 아무것도 바꾸지 않는다. 돌려줌: 백업 경로."""
+        out = self.root / "DB백업"
+        out.mkdir(exist_ok=True)
+        bak = out / f"datalab_조성표전_{datetime.now():%Y%m%d_%H%M%S}.sqlite"
+        self._snapshot(bak)
+        with self.con:
+            self.con.executemany("UPDATE samples SET composition = ? WHERE id = ?", [(c, i) for i, c in comps.items()])
+        return bak
+
+    def _snapshot(self, target: Path):
+        """DB 사본을 target 에. 도중에 실패하면 반쪽 파일을 남기지 않는다."""
+        target.unlink(missing_ok=True)
+        snap = sqlite3.connect(target)
+        try:
+            self.con.backup(snap)
+        except sqlite3.Error:
+            snap.close()
+            target.unlink()
+            raise
+        snap.close()
+
     def lot_candidates(self) -> list[dict]:
         """로트가 빈 시료 중 「 (폴더)」를 뗀 이름이 같고 측정 종류가 둘 이상인 묶음: name·kinds·ids·samples(시료 이름).
         이름만 같고 다른 시료일 수 있어 묶을지는 사용자가 정한다. 「#1」「A1」처럼 짧은 이름은 우연이 많아 뺌."""
@@ -333,8 +355,11 @@ class Store:
         return heads, rows
 
     def export(self, path: str | Path, kind: str = "SEM") -> int:
-        """한 종류(SEM·XRD) 측정 전체를 비교표 열 그대로 CSV(UTF-8 BOM)로. AI 오피스 분석 대장이 '원본 경로'로 원본을 맞춘다. 돌려줌: 줄 수."""
+        """한 종류(SEM·XRD) 측정 전체를 비교표 열 그대로 CSV(UTF-8 BOM)로. AI 오피스 분석 대장이 '원본 경로'로 원본을 맞춘다. 돌려줌: 줄 수.
+        조성은 회사 자료일 수 있어 열만 두고 비운다(이 파일은 밤마다 NAS 로 나가 AI 가 읽음)."""
         heads, rows = self.compare([x["id"] for x in self.samples("", kind)], kind)
+        for r in rows:
+            r[1] = None  # compare() 의 둘째 열 = 조성
         tmp = Path(path).with_name(Path(path).name + ".tmp")  # 읽는 쪽이 반쯤 쓴 파일을 보지 않게
         with tmp.open("w", encoding="utf-8-sig", newline="") as fh:
             w = csv.writer(fh)
@@ -354,10 +379,7 @@ class Store:
             if f.suffix != ".part":
                 _copy_verified(f, out / "originals" / f.name, f.stem)
         tmp = self.root / "backup.tmp.sqlite"
-        tmp.unlink(missing_ok=True)
-        snap = sqlite3.connect(tmp)
-        self.con.backup(snap)
-        snap.close()
+        self._snapshot(tmp)
         target = out / f"datalab_{platform.node()}_{datetime.now():%Y%m%d_%H%M%S}.sqlite"
         target.unlink(missing_ok=True)  # 같은 PC에서 같은 초에 또 떴으면 새 사본으로
         try:
