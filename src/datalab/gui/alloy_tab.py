@@ -25,6 +25,7 @@ from datalab.gui.tabs import _copy_table, _fill_table
 HEADERS = ["입력", "ΔHmix (kJ/mol)", "ΔSmix (J/mol·K)", "δ (%)", "Ω", "비고", "at.%", "wt.%"]
 KEYS = {"ΔHmix (kJ/mol)": "dH", "ΔSmix (J/mol·K)": "dS", "δ (%)": "delta", "Ω": "omega"}
 OMEGA_TOP = 10  # ΔHmix 가 0 에 가까우면 Ω 가 끝없이 커져 나머지 색이 뭉개짐
+SATURATING_OE = 4000  # 시료마다 약 125 Oe 와 15 kOe 로 두 번 재는데, 낮은 쪽은 포화 전이라 Ms·Hc 가 아님
 STEPS = 61  # 한 축의 칸 수
 MEASURED = {  # 실측 점 → DB 의 (종류, 결과 이름, 단위). VSM 은 자기장을 G 로 적은 파일도 있는데 CGS 에서 Oe 와 값이 같음
     "표시 안 함": None,
@@ -160,10 +161,13 @@ class MapPanel(QWidget):
             except (OSError, sqlite3.Error) as e:
                 self.measured_note = f"⚠ DB 를 읽지 못했습니다: {e}"
                 rows = []
-            heated = unread = 0
-            for text, name, value, unit in rows:
+            heated = unread = low = 0
+            for text, name, value, _, h_max in rows:
                 if link.heat_treated(name):
                     heated += 1
+                    continue
+                if h_max is not None and h_max < SATURATING_OE:
+                    low += 1
                     continue
                 try:
                     self.measured.append((alloy.parse(text)[0], value))
@@ -173,6 +177,8 @@ class MapPanel(QWidget):
                 self.measured_note = self.measured_note or "⚠ 조성이 적힌 시료 중 이 측정값이 있는 것이 없습니다(DB 목록에서 조성을 적으세요)."
             if heated:
                 self.measured_note += f" 이름에 열처리·온도·시간 표시가 있는 측정 {heated}개는 뺐습니다."
+            if low:
+                self.measured_note += f" 최대 자기장이 {SATURATING_OE} Oe 보다 낮아 포화되지 않은 측정 {low}개는 뺐습니다."
             if unread:
                 self.measured_note += f" 조성을 읽을 수 없는 측정 {unread}개는 뺐습니다."
         self.schedule()

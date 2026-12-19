@@ -145,8 +145,9 @@ def test_measured_points(qtbot, tmp_path):
     for i, (name, comp, ms, verdict) in enumerate((
             ("a", "Fe78Si9B13", 150, "비정질"), ("b", "Fe78Si9B13", 170, "결정상 검출"), ("c", "Fe80Si9B11", 180, "비정질"),
             ("d heat treat", "Fe78Si9B13", 999, "결정상 검출"), ("e", "Fe73.5Si13.5B9Nb3Cu1", 130, "비정질"),
-            ("f", "", 1, "비정질"), ("g", "Fe50Si25B25", 90, "비정질"), ("h", "??", 5, "비정질"))):
-        for kind, res in (("VSM", {"Ms": (float(ms), "emu/g")}), ("XRD", {"판정": (verdict, "")})):
+            ("f", "", 1, "비정질"), ("g", "Fe50Si25B25", 90, "비정질"), ("h", "??", 5, "비정질"),
+            ("i", "Fe76Si9B15", 7, "비정질"))):
+        for kind, res in (("VSM", {"Ms": (float(ms), "emu/g"), "H_max": (125.0 if name == "i" else 15000.0, "Oe")}), ("XRD", {"판정": (verdict, "")})):
             f = tmp_path / f"{kind}{i}.csv"
             f.write_text(f"{kind}{i}")
             store.add_measurement(f, kind, name, res, "1")
@@ -163,11 +164,11 @@ def test_measured_points(qtbot, tmp_path):
     assert labels() == ["160 (2)", "180 (1)"]  # 열처리·빈 조성·다른 원소계는 빠짐
     assert "150~170" in ax.format_coord(13, 9) and "ΔHmix" in ax.format_coord(13, 9)
     assert "VSM" not in ax.format_coord(20, 2)
-    for s in ("측정 1개는 뺐습니다", "범위 밖에 1곳", "놓을 수 없는 측정 1개", "읽을 수 없는 측정 1개"):
+    for s in ("측정 1개는 뺐습니다", "범위 밖에 1곳", "놓을 수 없는 측정 1개", "읽을 수 없는 측정 1개", "포화되지 않은 측정 1개"):
         assert s in m.hint.text()
     m.real.setCurrentText("XRD 판정")
     m.draw()
-    assert labels() == ["비정질 1/1", "비정질 1/2"]
+    assert labels() == ["비정질 1/1", "비정질 1/1", "비정질 1/2"]
     m.real.setCurrentText("STA Tx1")
     m.draw()
     assert "없습니다" in m.hint.text() and not labels()

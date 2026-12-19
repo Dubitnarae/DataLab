@@ -254,9 +254,10 @@ class Store:
             "SELECT DISTINCT composition FROM samples WHERE composition <> '' ORDER BY composition")]
 
     def measured(self, kind: str, key: str) -> list[tuple]:
-        """조성이 적힌 시료의 결과 key 값: (조성, 시료 이름·공정·파일 이름을 이은 글, 값, 단위)."""
+        """조성이 적힌 시료의 결과 key 값: (조성, 시료 이름·공정·파일 이름을 이은 글, 값, 단위, 최대 자기장 또는 None)."""
         return self.con.execute(
-            "SELECT s.composition, s.name || ' ' || COALESCE(s.process, '') || ' ' || m.file_name, r.value, r.unit"
+            "SELECT s.composition, s.name || ' ' || COALESCE(s.process, '') || ' ' || m.file_name, r.value, r.unit,"
+            " (SELECT value FROM results WHERE measurement_id = m.id AND key = 'H_max')"
             " FROM samples s JOIN measurements m ON m.sample_id = s.id JOIN results r ON r.measurement_id = m.id"
             " WHERE s.composition <> '' AND m.kind = ? AND r.key = ?", (kind, key)).fetchall()
 
