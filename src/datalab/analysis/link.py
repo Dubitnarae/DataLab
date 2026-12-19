@@ -38,6 +38,17 @@ STAGE_RULES = [(label, re.compile(rx)) for label, rx in (
 )]
 
 
+# 「H500」은 X1RM22H500 같은 시료 코드의 열처리 온도로 봄
+HEAT_RE = re.compile(r"열처리|heat|therma|anneal|degree|℃|°C|[0-9] ?도(?![가-힣])|(?<![a-z])HT(?![a-z])"
+                     r"|[0-9] ?(?:h|hrs?|min|시간|분)(?![a-z가-힣])|(?<![a-z])H[0-9]{3}(?![0-9])|(?<=[0-9])H[0-9]{3}(?![0-9])", re.I)
+NOT_YET_RE = re.compile(r"before (?:re)?(?:heat|therma)l? ?treat\w*|(?:heat|therma)l? ?treat\w* before|열처리 ?전", re.I)
+
+
+def heat_treated(text: str) -> bool:
+    """이름에 열처리 표시(온도·시간 포함)가 있나. 「before thermal treat」처럼 처리 전이라고 적은 것은 아님."""
+    return bool(HEAT_RE.search(NOT_YET_RE.sub("", text.replace("_", " "))))
+
+
 def lot_of(name: str) -> str:
     from datetime import date
 

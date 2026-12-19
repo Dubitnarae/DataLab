@@ -118,6 +118,11 @@ def color_map(base: dict, x: str, y: str, rest: str, xs, ys, key: str) -> list[l
     return [[value(vx, vy) for vx in xs] for vy in ys]
 
 
+def same_map(base: dict, at: dict, free: tuple[str, ...], tol: float = 0.5) -> bool:
+    """at 이 base 에서 free 원소(가로·세로·나머지)만 다른 조성인가 — 그 밖의 원소 차이가 tol at.% 안."""
+    return all(abs(base.get(e, 0) - at.get(e, 0)) <= tol for e in {*base, *at} - {*free})
+
+
 def text_of(amounts: dict) -> str:
     """{'Fe': 78, 'B': 22} → 'Fe78 B22'(소수 둘째 자리까지)."""
     return " ".join(f"{e}{round(v, 2):g}" for e, v in amounts.items())

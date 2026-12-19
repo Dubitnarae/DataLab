@@ -248,6 +248,18 @@ class Store:
             self.con.executemany("UPDATE samples SET composition = ? WHERE id = ?", [(c, i) for i, c in comps.items()])
         return bak
 
+    def compositions(self) -> list[str]:
+        """시료에 적힌 서로 다른 조성(글자순)."""
+        return [c for c, in self.con.execute(
+            "SELECT DISTINCT composition FROM samples WHERE composition <> '' ORDER BY composition")]
+
+    def measured(self, kind: str, key: str) -> list[tuple]:
+        """조성이 적힌 시료의 결과 key 값: (조성, 시료 이름·공정·파일 이름을 이은 글, 값, 단위)."""
+        return self.con.execute(
+            "SELECT s.composition, s.name || ' ' || COALESCE(s.process, '') || ' ' || m.file_name, r.value, r.unit"
+            " FROM samples s JOIN measurements m ON m.sample_id = s.id JOIN results r ON r.measurement_id = m.id"
+            " WHERE s.composition <> '' AND m.kind = ? AND r.key = ?", (kind, key)).fetchall()
+
     def _snapshot(self, target: Path):
         """DB 사본을 target 에. 도중에 실패하면 반쪽 파일을 남기지 않는다."""
         target.unlink(missing_ok=True)

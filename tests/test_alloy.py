@@ -120,3 +120,57 @@ def test_map_panel(qtbot):
     t.edit.setPlainText("")
     m.draw()
     assert "3개 이상" in m.hint.text()
+
+
+@pytest.mark.parametrize("name, heated", [
+    ("X1 #1 thermal treat", True), ("M250101B after therma treat", True), ("X1RM22H500", True), ("HT-500", True),
+    ("X1-500-1h-", True), ("X1 60min 500degree", True), ("A1_열처리", True), ("A1-heat", True),
+    ("HA before thermal treat", False), ("X1 heat treatment before", False), ("A1-15under", False),
+    ("HA21 #1 Step 1 Hysteresis Measurement", False), ("X1RM22", False)])
+def test_heat_treated(name, heated):
+    from datalab.analysis.link import heat_treated
+
+    assert heat_treated(name) is heated
+
+
+def test_measured_points(qtbot, tmp_path):
+    from types import SimpleNamespace
+
+    from PySide6.QtWidgets import QLabel
+
+    from datalab.db import Store
+    from datalab.gui.alloy_tab import AlloyTab
+
+    store = Store(tmp_path)
+    for i, (name, comp, ms, verdict) in enumerate((
+            ("a", "Fe78Si9B13", 150, "비정질"), ("b", "Fe78Si9B13", 170, "결정상 검출"), ("c", "Fe80Si9B11", 180, "비정질"),
+            ("d heat treat", "Fe78Si9B13", 999, "결정상 검출"), ("e", "Fe73.5Si13.5B9Nb3Cu1", 130, "비정질"),
+            ("f", "", 1, "비정질"), ("g", "Fe50Si25B25", 90, "비정질"), ("h", "??", 5, "비정질"))):
+        for kind, res in (("VSM", {"Ms": (float(ms), "emu/g")}), ("XRD", {"판정": (verdict, "")})):
+            f = tmp_path / f"{kind}{i}.csv"
+            f.write_text(f"{kind}{i}")
+            store.add_measurement(f, kind, name, res, "1")
+        store.con.execute("UPDATE samples SET composition = ? WHERE name = ?", (comp, name))
+    store.con.commit()
+    store.close()
+    t = AlloyTab(SimpleNamespace(db_root=tmp_path, status=QLabel()))
+    qtbot.addWidget(t)
+    m = t.map
+    m.real.setCurrentText("VSM Ms")
+    m.draw()
+    ax = m.canvas.figure.axes[0]
+    labels = lambda: sorted(a.get_text() for a in m.canvas.figure.axes[0].texts if "(" in a.get_text() or "/" in a.get_text())
+    assert labels() == ["160 (2)", "180 (1)"]  # 열처리·빈 조성·다른 원소계는 빠짐
+    assert "150~170" in ax.format_coord(13, 9) and "ΔHmix" in ax.format_coord(13, 9)
+    assert "VSM" not in ax.format_coord(20, 2)
+    for s in ("측정 1개는 뺐습니다", "범위 밖에 1곳", "놓을 수 없는 측정 1개", "읽을 수 없는 측정 1개"):
+        assert s in m.hint.text()
+    m.real.setCurrentText("XRD 판정")
+    m.draw()
+    assert labels() == ["비정질 1/1", "비정질 1/2"]
+    m.real.setCurrentText("STA Tx1")
+    m.draw()
+    assert "없습니다" in m.hint.text() and not labels()
+    t.add_from_db()
+    t.add_from_db()  # 두 번 눌러도 겹치지 않음
+    assert t.edit.toPlainText().splitlines().count("Fe78Si9B13") == 1 and "Fe50Si25B25" in t.edit.toPlainText()
