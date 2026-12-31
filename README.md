@@ -44,7 +44,7 @@ VSM(M-H 루프)·XRD 결과를 해석하고 논문·PPT용 그래프를 그리�
   - PFA: Powder Flow Analyzer CSV(눈사태 에너지 추이, 장비 요약값)
   - ICP: ICP-OES 결과 엑셀(시료마다 시료 하나, 원소별 막대)
   - TEM: Gatan .dm3 — FFT 반지름 분포. 고배율(픽셀 ≤ 0.1 nm)은 FFT 점 세기로 결정 격자·비정질 halo·애매 판정과 간격 d, 회절 사진은 첫 고리 d
-- 밤 자동 처리(작업 스케줄러): `DataLab.exe --sem-auto|--xrd-auto|--sta-auto|--vsm-auto <폴더>` — VSM 은 장비 형식(Lake Shore csv·IDEAS txt)만 DB 에 저장
+- 밤 자동 처리(작업 스케줄러): `DataLab.exe --sem-auto|--xrd-auto|--sta-auto|--vsm-auto|--xps-auto|--icp-auto|--utm-auto <폴더>` — VSM 은 장비 형식(Lake Shore csv·IDEAS txt)만 DB 에 저장, XPS 는 시료마다 파일 하나(엑셀 먼저)
 
 ## VSM 계산
 - Hc: M이 0을 지나는 자장들의 절댓값 평균(장비와 같은 식). 루프가 치우치면 반폭과 치우침(H 바이어스)을 함께 표시

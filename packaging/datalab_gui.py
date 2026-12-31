@@ -26,6 +26,10 @@ if __name__ == "__main__":
         from datalab.vsm_auto import auto_run as vsm_auto_run
 
         sys.exit(vsm_auto_run(sys.argv[2]))
+    if len(sys.argv) == 3 and sys.argv[1] in ("--xps-auto", "--icp-auto", "--utm-auto"):  # 작업 스케줄러: 창 없이 DB 저장
+        from datalab.file_auto import auto_run as file_auto_run
+
+        sys.exit(file_auto_run({"--xps-auto": "XPS", "--icp-auto": "ICP", "--utm-auto": "인장"}[sys.argv[1]], sys.argv[2]))
     from datalab.gui.app import run
 
     sys.exit(run(sys.argv[1:]))

@@ -132,6 +132,11 @@ class Store:
         return self.con.execute("SELECT 1 FROM results WHERE measurement_id = ? AND analysis_version = ?",
                                 (row[0], analysis_version)).fetchone() is not None
 
+    def file_keys(self, digest: str) -> list[str]:
+        """이 원본(SHA256)으로 저장한 측정들의 file_sha256 값(「SHA」 또는 「SHA#번호」들)."""
+        return [k for k, in self.con.execute("SELECT file_sha256 FROM measurements WHERE file_sha256 = ?"
+                                             " OR file_sha256 LIKE ? || '#%'", (digest, digest))]
+
     def fill_source(self, digest: str, source: str) -> bool:
         """저장한 측정에 원본 경로가 없거나, 적어 둔 경로의 파일이 지워졌으면(사본 폴더 정리) 채운다(다시 재지 않음).
         돌려줌: 바꿨는가."""

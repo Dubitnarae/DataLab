@@ -1,7 +1,7 @@
 """곡선 하나 + 결과 표 행으로 끝나는 분석 종류(XPS·AES·인장·PFA·ICP·TEM)의 공용 자료형과 열기.
 
 파일 하나에 곡선이 여럿이면(AES 원소별, 인장 시편별, XPS 스캔별) 시료 여러 개로 펼친다.
-DB 에는 XPS·ICP·인장만, 사용자가 시킬 때 넣는다(file_db.py). 나머지는 원본 파일이 곧 기록.
+DB 에는 XPS·ICP·인장만 넣는다(file_db.py, 밤 자동 처리는 file_auto.py). 나머지는 원본 파일이 곧 기록.
 """
 
 from __future__ import annotations
